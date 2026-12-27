@@ -1,0 +1,325 @@
+namespace bps
+
+pub struct Config {
+    pub values: Map<str,str> = Map.new(), pub path: str = "", pub warnings: Vec<str> = [],
+    original: Option<str> = .None
+}
+
+// Embedded for standalone installs. The fixture test pins order, types and defaults.
+pub fn config_defaults() -> Config {
+    let c = Config {}
+    c.values.insert("color_theme", "Default")
+    c.values.insert("theme_background", "true")
+    c.values.insert("truecolor", "true")
+    c.values.insert("force_tty", "false")
+    c.values.insert("disable_presets", "Off")
+    c.values.insert("presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty")
+    c.values.insert("vim_keys", "false")
+    c.values.insert("disable_mouse", "false")
+    c.values.insert("rounded_corners", "true")
+    c.values.insert("terminal_sync", "true")
+    c.values.insert("graph_symbol", "braille")
+    c.values.insert("graph_symbol_cpu", "default")
+    c.values.insert("graph_symbol_gpu", "default")
+    c.values.insert("graph_symbol_mem", "default")
+    c.values.insert("graph_symbol_net", "default")
+    c.values.insert("graph_symbol_proc", "default")
+    c.values.insert("shown_boxes", "cpu mem net proc")
+    c.values.insert("update_ms", "2000")
+    c.values.insert("proc_sorting", "cpu lazy")
+    c.values.insert("proc_reversed", "false")
+    c.values.insert("proc_tree", "false")
+    c.values.insert("proc_colors", "true")
+    c.values.insert("proc_gradient", "true")
+    c.values.insert("proc_per_core", "false")
+    c.values.insert("proc_mem_bytes", "true")
+    c.values.insert("proc_cpu_graphs", "true")
+    c.values.insert("proc_info_smaps", "false")
+    c.values.insert("proc_left", "false")
+    c.values.insert("proc_filter_kernel", "false")
+    c.values.insert("proc_follow_detailed", "true")
+    c.values.insert("proc_aggregate", "false")
+    c.values.insert("proc_tree_auto_collapse", "0")
+    c.values.insert("keep_dead_proc_usage", "false")
+    c.values.insert("cpu_graph_upper", "Auto")
+    c.values.insert("cpu_graph_lower", "Auto")
+    c.values.insert("show_gpu_info", "Auto")
+    c.values.insert("cpu_invert_lower", "true")
+    c.values.insert("cpu_single_graph", "false")
+    c.values.insert("cpu_bottom", "false")
+    c.values.insert("show_uptime", "true")
+    c.values.insert("show_cpu_watts", "true")
+    c.values.insert("check_temp", "true")
+    c.values.insert("cpu_sensor", "Auto")
+    c.values.insert("show_coretemp", "true")
+    c.values.insert("cpu_core_map", "")
+    c.values.insert("temp_scale", "celsius")
+    c.values.insert("base_10_sizes", "false")
+    c.values.insert("show_cpu_freq", "true")
+    c.values.insert("freq_mode", "first")
+    c.values.insert("clock_format", "%X")
+    c.values.insert("background_update", "true")
+    c.values.insert("custom_cpu_name", "")
+    c.values.insert("disks_filter", "")
+    c.values.insert("mem_graphs", "true")
+    c.values.insert("mem_below_net", "false")
+    c.values.insert("zfs_arc_cached", "true")
+    c.values.insert("show_swap", "true")
+    c.values.insert("swap_disk", "true")
+    c.values.insert("show_disks", "true")
+    c.values.insert("only_physical", "true")
+    c.values.insert("use_fstab", "true")
+    c.values.insert("zfs_hide_datasets", "false")
+    c.values.insert("disk_free_priv", "false")
+    c.values.insert("show_io_stat", "true")
+    c.values.insert("io_mode", "false")
+    c.values.insert("io_graph_combined", "false")
+    c.values.insert("io_graph_speeds", "")
+    c.values.insert("swap_upload_download", "false")
+    c.values.insert("net_download", "100")
+    c.values.insert("net_upload", "100")
+    c.values.insert("net_auto", "true")
+    c.values.insert("net_sync", "true")
+    c.values.insert("net_iface", "")
+    c.values.insert("base_10_bitrate", "Auto")
+    c.values.insert("show_battery", "true")
+    c.values.insert("selected_battery", "Auto")
+    c.values.insert("show_battery_watts", "true")
+    c.values.insert("log_level", "WARNING")
+    c.values.insert("save_config_on_exit", "true")
+    c.values.insert("nvml_measure_pcie_speeds", "true")
+    c.values.insert("rsmi_measure_pcie_speeds", "true")
+    c.values.insert("gpu_mirror_graph", "true")
+    c.values.insert("shown_gpus", "nvidia amd intel apple")
+    c.values.insert("custom_gpu_name0", "")
+    c.values.insert("custom_gpu_name1", "")
+    c.values.insert("custom_gpu_name2", "")
+    c.values.insert("custom_gpu_name3", "")
+    c.values.insert("custom_gpu_name4", "")
+    c.values.insert("custom_gpu_name5", "")
+    c.values.insert("classic", "false")
+    c
+}
+
+priv fn config_number(key: str) -> bool {
+    key == "update_ms" || key == "proc_tree_auto_collapse" || key == "net_download" || key == "net_upload"
+}
+
+priv fn config_choice(value: str, choices: Vec<str>) -> bool { choices.contains(value) }
+
+priv fn config_box(item: str) -> bool {
+    config_choice(item, ["cpu","mem","net","proc","gpu0","gpu1","gpu2","gpu3","gpu4","gpu5"])
+}
+
+priv fn config_valid(key: str, v: str) -> bool {
+    if config_number(key) {
+        let .Some(n) = (try std.num.parse_u64(v)).ok() else { return false }
+        if key == "update_ms" { return n >= 100 && n <= 86400000 }
+        if key == "proc_tree_auto_collapse" { return n <= 10000 }
+        return n <= 2147483647
+    }
+    let graphs: Vec<str> = ["default","braille","block","tty"]
+    if key.starts_with("graph_symbol") { return graphs.contains(v) && (key != "graph_symbol" || v != "default") }
+    match key {
+        "proc_sorting" => config_choice(v, ["pid","name","command","threads","user","memory","cpu direct","cpu lazy"]),
+        "log_level" => config_choice(v, ["DISABLED","ERROR","WARNING","INFO","DEBUG"]),
+        "temp_scale" => config_choice(v, ["celsius","fahrenheit","kelvin","rankine"]),
+        "freq_mode" => config_choice(v, ["first","range","lowest","highest","average"]),
+        "base_10_bitrate" => config_choice(v, ["Auto","True","False"]),
+        "show_gpu_info" => config_choice(v, ["Auto","On","Off"]),
+        "disable_presets" => config_choice(v, ["Off","Default","Custom","All"]),
+        "shown_boxes" => {
+            for item in v.split_whitespace() { if !config_box(item) { return false } }
+            !v.trim().is_empty()
+        },
+        "presets" => {
+            let presets = v.split_whitespace()
+            if presets.len() > 9 { return false }
+            for preset in presets {
+                let boxes = preset.split(",")
+                if boxes.len() > 4 { return false }
+                for item in boxes {
+                    let f = item.split(":")
+                    if f.len() != 3 || !config_box(f[0]) || (f[1] != "0" && f[1] != "1") || !graphs.contains(f[2]) { return false }
+                }
+            }
+            true
+        },
+        "cpu_core_map" | "io_graph_speeds" => {
+            for item in v.split_whitespace() {
+                let f = item.split(":")
+                if f.len() != 2 || f[0].is_empty() || (try std.num.parse_u64(f[1])).ok().is_none() { return false }
+                if key == "cpu_core_map" && (try std.num.parse_u64(f[0])).ok().is_none() { return false }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn config_value(key: str, raw: str, default_value: str) -> Option<str> {
+    let value = raw.trim()
+    if value.starts_with("\"") {
+        let .Some(pair) = (try std.text.split_once(value[1..value.len()], "\"")).ok() else { return .None }
+        let tail = pair.after.trim()
+        if !tail.is_empty() && !tail.starts_with("#") { return .None }
+        value = pair.before.clone()
+    } else if (try value.find("#")).ok() is .Some(pos) {
+        value = value[0..pos].trim()
+    }
+    if value.contains("\x00") || value.contains("\r") || value.contains("\"") { return .None }
+    if default_value == "true" || default_value == "false" {
+        value = std.text.ascii_lower_str(value)
+        if value != "true" && value != "false" { return .None }
+    }
+    if !config_valid(key,value) { return .None }
+    .Some(value)
+}
+
+pub fn parse_config(text: str) -> Config {
+    let c = config_defaults()
+    let defaults = c.values.clone()
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if (try std.text.split_once(line,"=")).ok() is .Some(pair) {
+            let key = pair.before.trim()
+            if defaults.lookup(key) is .Some(d) {
+                if config_value(key,pair.after,d) is .Some(v) {
+                    c.values.insert(key.clone(), v.clone())
+                    continue
+                }
+                c.warnings.push("Invalid $key on line ${i + 1}")
+                continue
+            }
+        }
+        c.warnings.push("Unknown setting on line ${i + 1}")
+    }
+    c
+}
+
+pub fn config_text(c: Config) -> str {
+    let defaults = config_defaults()
+    let text = ""
+    for key in defaults.values.keys() {
+        let d = defaults.values.lookup(key) ?? ""
+        let v = c.values.lookup(key) ?? d.clone()
+        if config_number(key) || d == "true" || d == "false" { text.push("$key = $v\n") }
+        else { text.push("$key = \"$v\"\n") }
+    }
+    text
+}
+
+pub fn load_config(root: str) -> Config needs { std.sys.Fs } {
+    let c = config_defaults()
+    if root.is_empty() { return c }
+    let path = std.path.join(root,"bps/bps.conf")
+    let own = std.sys.Fs.exists(path) ?? true
+    let file = if own { path.clone() } else { std.path.join(root,"btop/btop.conf") }
+    if own || (std.sys.Fs.exists(file) ?? true) {
+        let .Some(text) = (try std.sys.Fs.read_text(file)).ok() else {
+            c.warnings.push("Cannot read $file")
+            return c
+        }
+        c = parse_config(text)
+        if own { c.original = .Some(text.clone()) }
+    }
+    if !own {
+        c.values.insert("classic","false")
+        c.values.insert("theme_background","false")
+        c.values.insert("proc_tree","false")
+        c.values.insert("proc_sorting","cpu direct")
+        c.values.insert("proc_reversed","false")
+    }
+    c.path = path.clone()
+    c
+}
+
+pub fn apply_config(c: Config, mut s: Dashboard) {
+    s.classic = c.values.lookup("classic") == .Some("true")
+    s.update_ms = std.num.parse_u64(c.values.lookup("update_ms") ?? "2000") ?? 2000
+    s.sort = c.values.lookup("proc_sorting") ?? "cpu direct"
+    s.reversed = c.values.lookup("proc_reversed") == .Some("true")
+    s.tree = c.values.lookup("proc_tree") == .Some("true")
+    s.per_core = c.values.lookup("proc_per_core") == .Some("true")
+    s.mem_percent = c.values.lookup("proc_mem_bytes") == .Some("false")
+    s.show_disks = c.values.lookup("show_disks") == .Some("true")
+    s.io_mode = c.values.lookup("io_mode") == .Some("true")
+    let boxes = (c.values.lookup("shown_boxes") ?? "cpu mem net proc").split_whitespace()
+    s.show_cpu = boxes.contains("cpu")
+    s.show_mem = boxes.contains("mem")
+    s.show_net = boxes.contains("net")
+    s.show_proc = boxes.contains("proc")
+    s.show_gpu = false
+    for i in 0..6 {
+        if boxes.contains("gpu$i") { s.show_gpu = true; s.gpu_index = i; break }
+    }
+}
+
+priv fn config_changes(c: Config, s: Dashboard) -> Config {
+    let next = c.clone()
+    next.values.insert("classic", "${s.classic}")
+    next.values.insert("update_ms", "${s.update_ms}")
+    next.values.insert("proc_sorting", s.sort.clone())
+    next.values.insert("proc_reversed", "${s.reversed}")
+    next.values.insert("proc_tree", "${s.tree}")
+    next.values.insert("proc_per_core", "${s.per_core}")
+    next.values.insert("proc_mem_bytes", "${!s.mem_percent}")
+    next.values.insert("show_disks", "${s.show_disks}")
+    next.values.insert("io_mode", "${s.io_mode}")
+    let prior = Dashboard {}
+    apply_config(c, mut prior)
+    if s.show_cpu != prior.show_cpu || s.show_mem != prior.show_mem || s.show_net != prior.show_net
+        || s.show_proc != prior.show_proc || s.show_gpu != prior.show_gpu || s.gpu_index != prior.gpu_index {
+        let boxes = ""
+        if s.show_cpu { boxes.push("cpu ") }
+        if s.show_mem { boxes.push("mem ") }
+        if s.show_net { boxes.push("net ") }
+        if s.show_proc { boxes.push("proc ") }
+        if s.show_gpu { boxes.push("gpu${s.gpu_index}") }
+        next.values.insert("shown_boxes",boxes.trim())
+    }
+    next
+}
+
+// Rewrite only changed settings in an existing file, preserving the user's comments.
+priv fn config_patch(old: str, before: Config, after: Config) -> str {
+    let changes: Map<str,str> = Map.new()
+    for line in config_text(after).lines() {
+        let .Some(pair) = (try std.text.split_once(line," = ")).ok() else { continue }
+        if before.values.lookup(pair.before) != after.values.lookup(pair.before) {
+            changes.insert(pair.before.clone(), line.clone())
+        }
+    }
+    let text = ""
+    let written: Set<str> = Set.new()
+    for line in old.lines() {
+        let key = if (try std.text.split_once(line,"=")).ok() is .Some(pair) { pair.before.trim() } else { "" }
+        if changes.lookup(key) is .Some(new_line) {
+            text.push(new_line)
+            let _ = written.insert(key.clone())
+        } else { text.push(line) }
+        text.push("\n")
+    }
+    for key in changes.keys() {
+        if !written.contains(key) { text.push("${changes.lookup(key) ?? ""}\n") }
+    }
+    text
+}
+
+pub fn save_config(c: Config, s: Dashboard) -> bool needs { std.sys.Fs } {
+    if c.path.is_empty() || c.values.lookup("save_config_on_exit") == .Some("false") { return true }
+    if !c.path.ends_with("/bps/bps.conf") || c.warnings.len() > 0 { return false }
+    let next = config_changes(c,s)
+    let text = config_text(next)
+    if text == config_text(c) { return true }
+    // An editor or another bps may have saved changes since startup.
+    if c.original is .Some(old) {
+        if (try std.sys.Fs.read_text(c.path)).ok() != .Some(old.clone()) { return false }
+        text = config_patch(old,c,next)
+    } else if std.sys.Fs.exists(c.path) ?? true { return false }
+    let dir = std.path.parent(c.path) ?? ""
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    (try std.sys.Fs.write_atomic(c.path, std.bytes.of_str(text).view_of())).is_ok()
+}

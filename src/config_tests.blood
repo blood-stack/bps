@@ -1,0 +1,79 @@
+namespace bps
+
+test "all 89 pinned settings and 75 legacy settings round trip" {
+    provide { std.sys.SystemFs } {
+        let pinned = std.sys.Fs.read_text("fixtures/settings/btop-1.4.8.conf")?
+        let legacy = std.sys.Fs.read_text("fixtures/settings/btop-1.3.0.conf")?
+        let defaults = config_text(config_defaults())
+        assert defaults == "${pinned}classic = false\n"
+        for text in [pinned, legacy, defaults.clone()] {
+            let c = parse_config(text)
+            assert c.warnings.len() == 0 && config_text(c) == defaults
+        }
+    }
+}
+
+test "bad values retain defaults and warn without echoing untrusted input" {
+    let c = parse_config("update_ms = 99\nproc_tree = garbage\nproc_sorting = nope\nunknown = secret\nshown_boxes = \"cpu fake\"\nclock_format = \"unterminated\nnet_upload = -3\npresets = \"cpu:2:bad\"\n")
+    assert c.warnings.len() == 8
+    assert config_text(c) == config_text(config_defaults())
+    for line in c.warnings { assert !line.contains("secret") }
+}
+
+test "read-only legacy import keeps the compact grouped view and saves only bps changes" {
+    provide { std.sys.MemFs } {
+        let original = "proc_tree = True\ntheme_background = True\nupdate_ms = 2500\ncolor_theme = \"Solar Ice\"\n"
+        std.sys.Fs.make_dir_all("/cfg/btop")?
+        std.sys.write_text("/cfg/btop/btop.conf", original)?
+        let c = load_config("/cfg")
+        let s = Dashboard {}
+        apply_config(c, mut s)
+        assert !s.classic && !s.tree && s.update_ms == 2500
+        assert c.values.lookup("theme_background") == .Some("false")
+        assert save_config(c,s) && !std.sys.Fs.exists("/cfg/bps/bps.conf")?
+        s.classic = true
+        s.update_ms = 700
+        s.show_net = false
+        s.show_gpu = true
+        s.gpu_index = 2
+        assert save_config(c,s)
+        let loaded = load_config("/cfg")
+        let next = Dashboard {}
+        apply_config(loaded, mut next)
+        assert next.classic && next.update_ms == 700 && !next.show_net && next.show_gpu && next.gpu_index == 2
+        assert loaded.values.lookup("color_theme") == .Some("Solar Ice")
+        assert std.sys.Fs.read_text("/cfg/btop/btop.conf")? == original
+    }
+}
+
+test "disabled saving, external edits and invalid files never get overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/bps")?
+        let path = "/test/bps/bps.conf"
+        let s = Dashboard { classic: true }
+        std.sys.write_text(path, "save_config_on_exit = false")?
+        assert save_config(load_config("/test"), s)
+        assert std.sys.Fs.read_text(path)? == "save_config_on_exit = false"
+        std.sys.write_text(path, "classic = false")?
+        let old = load_config("/test")
+        std.sys.write_text(path, "update_ms = oops")?
+        assert !save_config(old,s)
+        assert !save_config(load_config("/test"),s)
+        assert std.sys.Fs.read_text(path)? == "update_ms = oops"
+    }
+}
+
+test "changing one setting preserves local comments and unrelated formatting" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/bps")?
+        let path = "/test/bps/bps.conf"
+        let header = "# local notes\ncolor_theme=\"Ocean #dark\"\n"
+        std.sys.write_text(path, "${header}update_ms = 1000\n")?
+        let c = load_config("/test")
+        let s = Dashboard {}
+        apply_config(c,mut s)
+        s.update_ms = 300
+        assert save_config(c,s)
+        assert std.sys.Fs.read_text(path)? == "${header}update_ms = 300\n"
+    }
+}
