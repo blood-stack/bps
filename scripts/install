@@ -7,4 +7,4 @@ if [ "$version" != 'bps 0.1.0' ]; then
     echo "Unexpected bps version: $version" >&2
     exit 1
 fi
-install -Dm755 -T build/bps "${HOME:?}/.local/bin/bps"
+install -Dm755 -T build/bps "${BPS_INSTALL_DIR:-${HOME:?}/.local/bin}/bps"

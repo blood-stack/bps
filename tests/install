@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
-HOME="$home" scripts/install
+BPS_INSTALL_DIR="$home/.local/bin" scripts/install
 binary="$home/.local/bin/bps"
 cmp build/bps "$binary"
 version=$("$binary" --version)
