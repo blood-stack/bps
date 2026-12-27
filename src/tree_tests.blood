@@ -1,0 +1,54 @@
+namespace bps
+
+priv fn tree_fixture(pid: u64, parent: u64, name: str) -> Process {
+    Process {
+        pid, parent, name: name.clone(), uid: 1000 - pid, start: 0, ticks: pid, rss: pid * 100,
+        threads: pid, state: "R", command: "run $name", cpu: 1.0, nice: 0
+    }
+}
+
+test "sort uses btop column directions and PID ties" {
+    let rows: Vec<Process> = [tree_fixture(8, 1, "Beta"), tree_fixture(2, 1, "Alpha")]
+    for key in ["memory", "threads", "pid", "cpu lazy", "user"] {
+        assert sorted_processes(rows, key, false, "")[0].pid == 8
+        assert sorted_processes(rows, key, true, "")[0].pid == 2
+    }
+    for key in ["name", "command", "cpu direct"] {
+        assert sorted_processes(rows, key, false, "")[0].pid == 2
+    }
+}
+
+test "filter finds name, command, PID or numeric owner" {
+    let rows: Vec<Process> = [tree_fixture(32, 1, "Firefox"), tree_fixture(2, 1, "Alpha")]
+    for term in ["fireFOX", "run fire", "32", "968"] {
+        let result = sorted_processes(rows, "name", false, term)
+        assert result.len() == 1 && result[0].pid == 32
+    }
+    assert sorted_processes(rows, "pid", true, "missing").len() == 0
+}
+
+test "tree keeps sibling order, orphans and descendants" {
+    let tree = process_tree([tree_fixture(9, 2, "a"), tree_fixture(2, 99, "b"), tree_fixture(3, 2, "c"), tree_fixture(4, 9, "d")])
+    assert tree.len() == 4
+    assert tree[0].process.pid == 2 && tree[0].depth == 0
+    assert tree[1].process.pid == 9 && tree[1].depth == 1
+    assert tree[2].process.pid == 4 && tree[2].depth == 2
+    assert tree[3].process.pid == 3 && tree[3].depth == 1
+}
+
+test "cycles emit each process once and keep attached descendants" {
+    let tree = process_tree([tree_fixture(7, 2, "leaf"), tree_fixture(2, 3, "a"), tree_fixture(3, 2, "b"), tree_fixture(4, 4, "self")])
+    assert tree.len() == 4
+    for row in tree {
+        if row.process.pid == 7 { assert row.depth > 0 }
+        if row.process.pid == 4 { assert row.depth == 0 }
+    }
+    assert process_tree([]).len() == 0
+}
+
+test "direct CPU ranking puts unavailable observations last" {
+    let initial = tree_fixture(1, 0, "new")
+    initial.cpu = -1.0
+    let rows = sorted_processes([initial, tree_fixture(9, 0, "ready")], "cpu direct", false, "")
+    assert rows[0].pid == 9
+}

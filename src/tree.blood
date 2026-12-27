@@ -1,0 +1,73 @@
+namespace bps
+
+pub struct TreeRow { pub process: Process, pub depth: u64 }
+
+priv fn process_order(a: Process, b: Process, sort: str) -> std.Ordering {
+    match sort {
+        "pid" => b.pid.cmp(a.pid),
+        "name" => a.name.cmp(b.name),
+        "command" => a.command.cmp(b.command),
+        "threads" => b.threads.cmp(a.threads),
+        "user" => a.uid.cmp(b.uid),
+        "memory" => b.rss.cmp(a.rss),
+        // shortcut: rank by total ticks until the sampler supplies uptime for lifetime CPU.
+        "cpu lazy" => b.ticks.cmp(a.ticks),
+        _ => if a.cpu > b.cpu { .Less } else if a.cpu < b.cpu { .Greater } else { .Equal },
+    }
+}
+
+// shortcut: literal filters and numeric owners until regex and username lookup are wired.
+pub fn sorted_processes(rows: Vec<Process>, sort: str, reversed: bool, filter: str) -> Vec<Process> {
+    let needle = std.text.ascii_lower_str(filter)
+    let out: Vec<Process> = Vec.new()
+    for p in rows {
+        if needle.len() == 0 || "${p.pid}".contains(needle) || "${p.uid}".contains(needle)
+            || std.text.ascii_lower_str(p.name).contains(needle)
+            || std.text.ascii_lower_str(p.command).contains(needle) {
+            out.push(p.clone())
+        }
+    }
+    out.sort_by(|a: Process, b: Process| -> std.Ordering {
+        let order = process_order(a, b, sort)
+        if order is .Equal { a.pid.cmp(b.pid) } else if reversed { order.reverse() } else { order }
+    })
+    out
+}
+
+/// Preserve the caller's sort order among roots and siblings, even for deep trees.
+pub fn process_tree(rows: Vec<Process>) -> Vec<TreeRow> {
+    let children: Map<u64, Vec<u64>> = Map.new()
+    for p in rows { children.insert(p.pid, []) }
+    let roots: Vec<u64> = Vec.new()
+    for i in 0..rows.len() {
+        if children.index_of_opt(rows[i].parent) is .Some(parent) {
+            children.push_at(parent, i)
+        } else { roots.push(i) }
+    }
+    let out: Vec<TreeRow> = Vec.new()
+    let seen: Set<u64> = Set.new()
+    let stack: Vec<(u64, u64)> = Vec.new()
+    for n in 0..roots.len() + rows.len() {
+        if out.len() == rows.len() { break }
+        let root = if n < roots.len() { roots[n] } else { n - roots.len() }
+        if seen.contains(root) { continue }
+        if n >= roots.len() {
+            // A rootless component has a parent cycle. Start on it, never on a leaf.
+            let path: Set<u64> = Set.new()
+            while path.insert(root) {
+                root = children.index_of_opt(rows[root].parent) ?? root
+            }
+        }
+        stack.push((root, 0))
+        while stack.len() > 0 {
+            let .Some((i, depth)) = stack.try_pop() else { break }
+            if !seen.insert(i) { continue }
+            out.push(TreeRow { process: rows[i].clone(), depth })
+            let kids = children.lookup(rows[i].pid) ?? []
+            for j in 0..kids.len() {
+                stack.push((kids[kids.len() - 1 - j], depth + 1))
+            }
+        }
+    }
+    out
+}
