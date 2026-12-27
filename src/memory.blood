@@ -1,0 +1,38 @@
+namespace bps
+
+/// Linux RAM and swap counters in bytes.
+@derive(Copy, Eq, Show)
+pub struct MemorySample {
+    total: u64, free: u64, available: u64, used: u64, cached: u64,
+    swap_total: u64, swap_free: u64, swap_used: u64
+}
+
+pub fn parse_memory(text: str) -> Option<MemorySample> {
+    let fields: Vec<str> = ["MemTotal:", "MemFree:", "MemAvailable:", "Cached:", "SwapTotal:", "SwapFree:"]
+    let values: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let parts = line.split_whitespace()
+        if parts.len() == 0 || !fields.contains(parts[0]) { continue }
+        if parts.len() != 3 || parts[2] != "kB" || values.contains(parts[0]) { return .None }
+        let Some(kib) = (try std.num.parse_u64(parts[1])).ok() else { return .None }
+        if kib > std.u64.MAX / 1024 { return .None }
+        values.insert(parts[0].clone(), kib * 1024)
+    }
+    let Some(total) = values.lookup("MemTotal:") else { return .None }
+    let Some(free) = values.lookup("MemFree:") else { return .None }
+    let Some(cached) = values.lookup("Cached:") else { return .None }
+    let Some(swap_total) = values.lookup("SwapTotal:") else { return .None }
+    let Some(swap_free) = values.lookup("SwapFree:") else { return .None }
+    if total == 0 || free > total || cached > total - free || swap_free > swap_total { return .None }
+    // Older kernels lack MemAvailable. Match btop's free plus cached estimate.
+    let available = values.lookup("MemAvailable:") ?? (free + cached)
+    if available > total { return .None }
+    .Some(MemorySample {
+        total, free, available, used: total - available, cached,
+        swap_total, swap_free, swap_used: swap_total - swap_free
+    })
+}
+
+pub fn read_memory() -> Option<MemorySample> needs { std.sys.Fs } {
+    parse_memory(std.sys.Fs.read_text("/proc/meminfo") ?? "")
+}

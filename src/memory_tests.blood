@@ -1,0 +1,31 @@
+namespace bps
+
+test "meminfo uses available RAM and literal Cached in bytes" {
+    let text = "Cached: 2 kB\nSwapCached: 1 kB\nMemTotal:  10 kB\nMemFree:\t3 kB\nMemAvailable: 6 kB\nSwapFree: 1 kB\nSwapTotal: 4 kB"
+    assert parse_memory(text) == .Some(MemorySample {
+        total: 10240, free: 3072, available: 6144, used: 4096, cached: 2048,
+        swap_total: 4096, swap_free: 1024, swap_used: 3072
+    })
+}
+
+test "meminfo falls back to free plus cached without MemAvailable and permits no swap" {
+    let text = "MemTotal: 10 kB\nMemFree: 3 kB\nCached: 2 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+    assert parse_memory(text) == .Some(MemorySample {
+        total: 10240, free: 3072, available: 5120, used: 5120, cached: 2048,
+        swap_total: 0, swap_free: 0, swap_used: 0
+    })
+}
+
+test "meminfo rejects missing, duplicate, malformed, overflowing and inconsistent counters" {
+    let base = "MemTotal: 10 kB\nMemFree: 3 kB\nCached: 2 kB\nSwapTotal: 0 kB\n"
+    assert parse_memory(base) == .None
+    let text = "${base}SwapFree: 0 kB\n"
+    for bad in ["MemFree: 3 kB", "MemAvailable: unknown kB", "MemAvailable: 3 MB", "MemAvailable: 11 kB", "MemAvailable: 18014398509481984 kB"] {
+        assert parse_memory("$text$bad") == .None
+    }
+    assert parse_memory("${base}SwapFree: 1 kB") == .None
+}
+
+test "Linux exposes a readable memory snapshot" {
+    provide { std.sys.SystemFs } { assert read_memory() is .Some(_) }
+}
