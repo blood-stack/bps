@@ -1,0 +1,259 @@
+namespace bps
+
+fn cpu_label(snap: Snapshot) -> str {
+    let text = ""
+    if snap.sensors.mhz is .Some(mhz) { text.push(" ${dash_decimal(mhz / 1000.0)} GHz") }
+    if snap.sensors.temp is .Some(temp) { text.push("  ${dash_decimal(temp)}°C") }
+    let cores = snap.cpu_cores.len().saturating_sub(1)
+    if cores > 0 { text.push("  $cores logical CPUs") }
+    if text.is_empty() { " Logical CPUs —" } else { text }
+}
+
+priv fn classic_top(s: Dashboard, height: u64) -> u64 {
+    if height < 12 { return if height > 1 { 1 } else { 0 } }
+    if s.show_cpu || s.show_gpu { 6 } else { 0 }
+}
+
+pub fn classic_first_row(s: Dashboard, height: u64) -> u64 {
+    let top = classic_top(s, height)
+    if height < 12 { return top }
+    top + 2 + (if s.details && height >= 16 { 3 } else { 0 })
+}
+
+pub fn classic_page(s: Dashboard, height: u64) -> u64 {
+    if !s.show_proc { return 0 }
+    let bottom = if height < 12 { 1u64 } else { 2u64 }
+    height.saturating_sub(classic_first_row(s, height) + bottom)
+}
+
+fn classic_menu(s: Dashboard, width: u64, height: u64) -> Vec<str> {
+    let options = s.options
+    let labels: Vec<str> = if options {
+        ["Update interval   ${s.update_ms} ms", "Per-core CPU      ${s.per_core}", "Process tree      ${s.tree}",
+         "Memory percent    ${s.mem_percent}", "Disks             ${s.show_disks}"]
+    } else { ["Options", "Help", "Quit"] }
+    let selected = if options { s.option_index } else { s.menu_index }
+    let lines: Vec<str> = []
+    for i in 0..height {
+        if i == 0 { lines.push(dash_title(if options { "Options" } else { "Menu" }, width)) }
+        else if i <= labels.len() {
+            let mark = if i == selected + 1 { "❯" } else { " " }
+            lines.push(dash_box("$mark ${labels[i-1]}", width))
+        } else if i == labels.len() + 1 { lines.push(dash_bottom(width)) }
+        else if i + 1 == height { lines.push(dash_fit(" ↑ ↓ Select   ← → Change   Enter Choose   Esc Back", width)) }
+        else { lines.push(dash_fit("", width)) }
+    }
+    lines
+}
+
+priv fn cpu_panel(s: Dashboard, w: u64) -> Vec<str> {
+    let title = "CPU"
+    let sensors = s.snap.sensors
+    if sensors.uptime is .Some(seconds) {
+        let minutes = seconds.to_u64() / 60
+        title.push(" · Up ${minutes / 60}h ${minutes % 60}m")
+    }
+    if sensors.battery is .Some(bat) { title.push(" · ${dash_percent(bat)} ${sensors.battery_status}") }
+    let info = cpu_label(s.snap)
+    if sensors.load.len() > 0 {
+        info.push("  Load")
+        for n in sensors.load { info.push(" ${dash_decimal(n)}") }
+    }
+    let lines: Vec<str> = [dash_title(title, w), dash_meter(dash_percent(s.snap.cpu ?? -1.0), s.cpu_history, w), dash_box(info, w)]
+    let cols = std.num.max(1u64, w.saturating_sub(2) / 10)
+    for j in 0..2 {
+        let text = ""
+        for i in j * cols..(j + 1) * cols {
+            if i >= s.snap.core_usage.len() { break }
+            let value = s.snap.core_usage[i] ?? -1.0
+            let usage = if value < 0.0 { "—" } else { "${(value + 0.5).to_u64()}%" }
+            let id = if i + 1 < s.snap.cpu_cores.len() { s.snap.cpu_cores[i+1].name.replace("cpu", "") } else { "$i" }
+            text.push(dash_fit(" C$id $usage", 10))
+        }
+        lines.push(dash_box(text, w))
+    }
+    lines.push(dash_bottom(w))
+    lines
+}
+
+priv fn gpu_panel(s: Dashboard, w: u64) -> Vec<str> {
+    let title = "GPU"
+    let usage = "—"
+    let memory = " VRAM —"
+    let sensors = " Temperature —"
+    let clocks = " Core —  Memory —"
+    if s.gpu_index < s.snap.gpus.len() {
+        let gpu = s.snap.gpus[s.gpu_index]
+        title.push(" · ${gpu.name}")
+        usage = dash_percent(gpu.usage ?? -1.0)
+        if gpu.used is .Some(used) && gpu.total is .Some(total) { memory = " VRAM ${dash_size(used)} / ${dash_size(total)}" }
+        if gpu.temp is .Some(t) { sensors = " ${dash_decimal(t)}°C" }
+        if gpu.power is .Some(p) { sensors.push("  ${dash_decimal(p)} W") }
+        if gpu.fan is .Some(f) { sensors.push("  Fan ${dash_percent(f)}") }
+        clocks = " Core —"
+        if gpu.core_mhz is .Some(c) { clocks = " Core ${dash_decimal(c)} MHz" }
+        if gpu.memory_mhz is .Some(m) { clocks.push("  Memory ${dash_decimal(m)} MHz") }
+    }
+    [dash_title(title,w), dash_meter(usage,s.gpu_history,w), dash_box(memory,w), dash_box(sensors,w), dash_box(clocks,w), dash_bottom(w)]
+}
+
+priv fn rate_label(r: IoRates) -> str {
+    "↓ ${dash_size(r.read_per_sec.to_u64())}/s  ↑ ${dash_size(r.write_per_sec.to_u64())}/s"
+}
+
+priv fn memory_labels(s: Dashboard, limit: u64) -> Vec<str> {
+    let labels: Vec<str> = []
+    if s.snap.memory is .Some(m) {
+        labels.push(" RAM  ${dash_size(m.used)} / ${dash_size(m.total)}")
+        labels.push(" Swap ${dash_size(m.swap_used)} / ${dash_size(m.swap_total)}")
+        if limit >= 6 || !s.show_disks {
+            labels.push(" Available ${dash_size(m.available)}")
+            labels.push(" Cached ${dash_size(m.cached)}")
+        }
+    } else { labels.push(" RAM —   Swap —") }
+    if s.snap.sensors.arc is .Some(arc) { labels.push(" ZFS ARC ${dash_size(arc)}") }
+    if !s.show_disks { return labels }
+    if s.io_mode {
+        labels.push(" Disks · Read / write")
+        for i in 0..s.snap.disks.len() {
+            if labels.len() >= limit { break }
+            let rate = "—"
+            if i < s.snap.disk_rates.len() && s.snap.disk_rates[i] is .Some(r) { rate = rate_label(r) }
+            labels.push(" ${s.snap.disks[i].name} $rate")
+        }
+    } else {
+        labels.push(" Disks · Used / total")
+        for m in s.snap.sensors.mounts {
+            if labels.len() >= limit { break }
+            labels.push(" ${m.path}  ${dash_size(m.used)} / ${dash_size(m.total)}")
+        }
+        for z in s.snap.sensors.zfs {
+            if labels.len() >= limit { break }
+            labels.push(" ${z.name}  R ${dash_size(z.read_bytes)} W ${dash_size(z.write_bytes)}")
+        }
+    }
+    labels
+}
+
+priv fn rate_graph(samples: Vec<f64>, w: u64) -> str {
+    let peak = 1.0
+    for n in samples { if n > peak { peak = n } }
+    let scaled: Vec<f64> = []
+    for n in samples { scaled.push(100.0 * n / peak) }
+    dash_graph(scaled, w)
+}
+
+priv fn sidebar(s: Dashboard, w: u64, h: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let network = if !s.show_net { 0u64 } else if !s.show_mem { h } else { std.num.min(6u64, h / 2) }
+    let memory = h - network
+    if memory > 0 {
+        lines.push(dash_title("Memory", w))
+        let labels = memory_labels(s, memory.saturating_sub(2))
+        for i in 0..memory.saturating_sub(2) {
+            lines.push(dash_box(if i < labels.len() { labels[i].clone() } else { "" }, w))
+        }
+        if memory > 1 { lines.push(dash_bottom(w)) }
+    }
+    if network > 0 {
+        let name = "Network"
+        let rate = s.snap.network
+        if s.iface < s.snap.interfaces.len() {
+            name.push(" · ${s.snap.interfaces[s.iface].name}")
+            rate = if s.iface < s.snap.net_rates.len() { s.snap.net_rates[s.iface] } else { .None }
+        }
+        lines.push(dash_title(name, w))
+        let down = if rate is .Some(r) { dash_size(r.read_per_sec.to_u64()) } else { "—" }
+        let up = if rate is .Some(r) { dash_size(r.write_per_sec.to_u64()) } else { "—" }
+        for i in 0..network.saturating_sub(2) {
+            let row = match i {
+                0 => " ↓ $down/s",
+                1 => " ↓ ${rate_graph(s.rx_history,w.saturating_sub(6))}",
+                2 => " ↑ $up/s",
+                3 => " ↑ ${rate_graph(s.tx_history,w.saturating_sub(6))}",
+                _ => "",
+            }
+            lines.push(dash_box(row, w))
+        }
+        if network > 1 { lines.push(dash_bottom(w)) }
+    }
+    lines
+}
+
+priv fn pid_rows(s: Dashboard, w: u64, h: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if h >= 12 {
+        let title = if s.tree { "Process tree" } else { "Processes" }
+        title.push(" · ${s.sort}")
+        if s.reversed { title.push(" ↑") }
+        if s.paused { title.push(" · Paused") }
+        if s.follow { title.push(" · Follow") }
+        if !s.filter.is_empty() { title.push(" / ${s.filter}") }
+        lines.push(dash_title(title, w))
+        if s.details && h >= 16 {
+            let detail: Vec<str> = [" No selection", "", ""]
+            if s.selected < s.rows.len() && s.rows[s.selected].members.len() > 0 {
+                let p = s.rows[s.selected].members[0]
+                detail[0] = " PID ${p.pid}  PPID ${p.parent}  UID ${p.uid}  ${p.name}"
+                detail[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${dash_size(p.rss)}"
+                detail[2] = " ${p.command}"
+            }
+            for d in detail { lines.push(dash_box(d, w)) }
+        }
+        lines.push(dash_columns(DashColumns { label: "   Program", owner: "UID", id: "PID", cpu: "CPU", rss: "Memory" }, w))
+    }
+    for i in 0..classic_page(s,h) {
+        let idx = i + s.scroll
+        if idx >= s.rows.len() {
+            lines.push(dash_box(if i == 0 { " No processes" } else { "" },w))
+            continue
+        }
+        let row = s.rows[idx]
+        let label = if idx == s.selected { "❯  " } else { "   " }
+        label.push(std.text.repeat(" ", std.num.min(row.depth, w / 4) * 2))
+        label.push(row.name)
+        let rss = dash_size(row.rss)
+        if s.mem_percent && s.snap.memory is .Some(m) && m.total > 0 {
+            rss = dash_percent(100.0 * row.rss.to_f64() / m.total.to_f64())
+        }
+        let owner = ""
+        let pid = ""
+        if row.members.len() > 0 {
+            owner = "${row.members[0].uid}"
+            pid = "${row.members[0].pid}"
+        }
+        let cores = s.snap.cpu_cores.len().saturating_sub(1)
+        let cpu = if s.per_core || cores == 0 { row.cpu } else { row.cpu / cores.to_f64() }
+        lines.push(dash_columns(DashColumns { label, owner, id: pid, cpu: dash_percent(cpu), rss }, w))
+    }
+    if h >= 12 { lines.push(dash_bottom(w)) }
+    lines
+}
+
+pub fn classic(s: Dashboard, width: u64, height: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if height == 0 { return lines }
+    let top = classic_top(s, height)
+    if top == 6 {
+        let left = if !s.show_cpu { 0u64 } else if !s.show_gpu { width } else { width * 3 / 5 }
+        let cpu = cpu_panel(s, left)
+        let gpu = gpu_panel(s, width - left)
+        for i in 0..top { lines.push("${cpu[i]}${gpu[i]}") }
+    } else if top == 1 { lines.push(dash_fit(" Processes · ${s.sort}", width)) }
+    let body = height - top - 1
+    let side = if height < 12 || (!s.show_mem && !s.show_net) { 0u64 }
+        else if !s.show_proc { width } else if width >= 68 { width / 3 } else { 0u64 }
+    let left_lines = if side > 0 { sidebar(s,side,body) } else { [] }
+    let right_lines = if s.show_proc { pid_rows(s,width-side,height) } else { [] }
+    for i in 0..body {
+        let line = ""
+        if i < left_lines.len() { line.push(left_lines[i]) }
+        if i < right_lines.len() { line.push(right_lines[i]) }
+        lines.push(dash_fit(line,width))
+    }
+    let footer = if s.prompt.is_empty() && s.message.is_empty() && s.pending.is_none() {
+        " m Menu   / Filter   Enter Details   t Terminate   k Kill   v View   ? Help   q Quit"
+    } else { dash_footer(s) }
+    lines.push(dash_fit(footer, width))
+    lines
+}

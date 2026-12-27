@@ -56,21 +56,21 @@ priv fn dash_right(text: str, width: u64) -> str {
     dash_fit("$pad$text", width)
 }
 
-priv fn dash_title(title: str, width: u64) -> str {
+fn dash_title(title: str, width: u64) -> str {
     let label = dash_fit("╭─ $title ", width.saturating_sub(1)).trim_end()
     let rule = std.text.repeat("─", width.saturating_sub(label.str_width() + 2))
     dash_fit("$label $rule╮", width)
 }
 
-priv fn dash_box(text: str, width: u64) -> str {
+fn dash_box(text: str, width: u64) -> str {
     dash_fit("│${dash_fit(text, width.saturating_sub(2))}│", width)
 }
 
-priv fn dash_bottom(width: u64) -> str {
+fn dash_bottom(width: u64) -> str {
     dash_fit("╰${std.text.repeat("─", width.saturating_sub(2))}╯", width)
 }
 
-priv fn dash_meter(percent: str, history: Vec<f64>, width: u64) -> str {
+fn dash_meter(percent: str, history: Vec<f64>, width: u64) -> str {
     let chart = dash_graph(history, width.saturating_sub(12))
     dash_box(" ${dash_fit(percent, 7)} $chart", width)
 }
@@ -107,9 +107,9 @@ priv fn dash_task(row: TaskRow, selected: bool, width: u64) -> str {
     dash_columns(DashColumns { label: "$mark$arrow $indent${row.name}", owner, id, cpu: dash_percent(row.cpu), rss: dash_size(row.rss) }, width)
 }
 
-priv struct DashColumns { label: str, owner: str, id: str, cpu: str, rss: str }
+struct DashColumns { label: str, owner: str, id: str, cpu: str, rss: str }
 
-priv fn dash_columns(c: DashColumns, width: u64) -> str {
+fn dash_columns(c: DashColumns, width: u64) -> str {
     let tail = ""
     if width >= 50 { tail.push(dash_right(c.owner, 9)) }
     if width >= 23 { tail.push(dash_right(c.id, 9)) }
@@ -142,7 +142,10 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
         let help: Vec<str> = [
             " bps • Help", " ↑ ↓  Move    PgUp PgDn  Page    Home End  First / last",
             " ← →  Sort    r  Reverse    e  Tree    v  View",
-            " Enter  Expand / collapse    /  Filter    Del  Clear",
+            " Enter  Expand / details    /  Filter    Del  Clear",
+            " 1–4  Panels    5–0  GPU    m  Menu    p P  Presets    o  Options",
+            " n b  Interface    d  Disks    i  I/O    + -  Refresh interval",
+            " c  Per-core CPU    %  Memory percent    u  Pause    F  Follow",
             " t  SIGTERM    k  SIGKILL    s  Signal    N  Priority",
             " y  Confirm    n  Cancel    Esc  Back    q  Quit    Any key closes help"
         ]
@@ -152,6 +155,8 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
         }
         return lines
     }
+    if s.menu || s.options { return classic_menu(s, width, height) }
+    if s.classic { return classic(s, width, height) }
     let cpu = dash_percent(s.snap.cpu ?? -1.0)
     let gpu = "—"
     let title = "GPU"
@@ -170,8 +175,7 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
         let r = width - l
         lines.push("${dash_title("CPU", l)}${dash_title(title, r)}")
         lines.push("${dash_meter(cpu, s.cpu_history, l)}${dash_meter(gpu, s.gpu_history, r)}")
-        let cores = s.snap.cpu_cores.len().saturating_sub(1)
-        let count = if cores > 0 { " $cores logical CPUs" } else { " Logical CPUs —" }
+        let count = cpu_label(s.snap)
         lines.push("${dash_box(count, l)}${dash_box(details, r)}")
         lines.push("${dash_bottom(l)}${dash_bottom(r)}")
         lines.push(dash_memory(s, width))

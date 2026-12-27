@@ -1,0 +1,84 @@
+namespace bps
+
+test "classic frame budgets and confirmation survive resize" {
+    let s = Dashboard { classic: true }
+    for w in [0u64, 1u64, 32u64, 64u64, 81u64, 120u64] {
+        for h in [0u64, 1u64, 5u64, 12u64, 18u64, 24u64, 40u64] {
+            let frame = classic(s, w, h)
+            assert frame.len() == h && classic_page(s, h) <= h
+            for line in frame { assert line.str_width() == w }
+        }
+    }
+}
+
+test "v switches from grouped tasks to individual PIDs and system panels" {
+    let s = Dashboard {}
+    let .Some(p) = parse_process("123 (test) S 7 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4", "Uid: 1000", "run\x1b[2J", 4096) else { assert false; return }
+    let b = p.clone()
+    b.pid = 456
+    dashboard_update(mut s, Snapshot { processes: [p,b], cpu: .Some(100.0),
+        memory: parse_memory("MemTotal: 4096 kB\nMemFree: 2048 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB"),
+        network: .Some(IoRates { read_per_sec: 1024.0, write_per_sec: 4096.0 }),
+        gpus: [GpuSample { name: "GTX 1070", usage: .Some(47.0), used: .Some(1073741824), total: .Some(8589934592),
+            temp: .Some(61.0), power: .Some(40.0), core_mhz: .Some(800.0), memory_mhz: .Some(4006.0), fan: .Some(25.0) }]
+    })
+    assert !dashboard_key(mut s, "v")
+    let lines = dashboard(s, 120, 32)
+    let text = ""
+    for line in lines { text.push(line) }
+    for label in ["CPU", "100%", "█", "GTX 1070", "47%", "VRAM", "RAM", "Swap", "Disks", "Network", "1 KiB/s", "PID", "123", "456"] {
+        assert text.contains(label)
+    }
+    assert !text.contains("\x1b")
+    assert !dashboard_key(mut s, "k")
+    let footer = dashboard(s, 80, 24)[23]
+    assert footer.contains("SIGKILL") && footer.contains("PID 123") && footer.contains("y/n")
+}
+
+test "classic panels expose measured core usage, disk, sensors and safe process details" {
+    let s = Dashboard { classic: true, details: true }
+    let .Some(p) = parse_process("125 (child) S 7 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4", "Uid: 1000", "run\x1b[2J", 4096) else { assert false; return }
+    s.rows.push(TaskRow { name: "child", members: [p], cpu: 1.0, rss: 16384 })
+    s.snap.sensors = Sensors { mhz: .Some(3400.0), temp: .Some(66.0), battery: .Some(81.0),
+        mounts: [Mount { path: "/data", kind: "ext4", total: 8192, used: 4096, free: 4096 }] }
+    s.snap.core_usage = [.Some(30.0), .Some(99.0)]
+    let frame = classic(s, 120, 32)
+    let text = ""
+    for line in frame { text.push(line) }
+    assert text.contains("3.4 GHz") && text.contains("66°C") && text.contains("99%")
+    assert text.contains("/data") && text.contains("PPID 7") && text.contains("run?[2J")
+    assert !text.contains("\x1b")
+    assert frame[classic_first_row(s,32)].contains("125")
+    s.classic = false
+    let compact = dashboard(s, 80, 24)
+    assert compact[2].contains("3.4 GHz") && compact[2].contains("66°C")
+}
+
+test "classic panel toggles reclaim the hidden panel space" {
+    let s = Dashboard { classic: true, show_cpu: false, show_gpu: false, show_mem: false, show_net: false }
+    let frame = classic(s, 80, 24)
+    assert classic_first_row(s, 24) == 2 && classic_page(s, 24) == 20
+    assert frame[0].contains("Processes")
+    s.show_proc = false
+    assert classic_page(s, 24) == 0
+    assert classic(s, 80, 24).len() == 24
+    s.menu = true
+    assert dashboard(s, 80, 24)[1].contains("Options")
+}
+
+test "classic uses the selected interface, process CPU mode and disk rates" {
+    let s = Dashboard { classic: true, io_mode: true }
+    s.snap.cpu_cores = parse_cpu("cpu 1 0 0 0\ncpu0 1 0 0 0\ncpu1 0 0 0 0")
+    s.snap.interfaces = [IoSample { name: "eth99", read_bytes: 0, write_bytes: 0 }]
+    s.snap.net_rates = [.Some(IoRates { read_per_sec: 1024.0, write_per_sec: 2048.0 })]
+    s.snap.disks = [IoSample { name: "sda", read_bytes: 0, write_bytes: 0 }]
+    s.snap.disk_rates = [.Some(IoRates { read_per_sec: 4096.0, write_per_sec: 2048.0 })]
+    s.rows = [TaskRow { name: "test", members: [], cpu: 50.0, rss: 0 }]
+    let frame = classic(s,120,32)
+    let text = ""
+    for line in frame { text.push(line) }
+    assert text.contains("eth99") && text.contains("1 KiB/s") && text.contains("sda") && text.contains("4 KiB/s")
+    assert frame[classic_first_row(s,32)].contains("25%")
+    s.per_core = true
+    assert classic(s,120,32)[classic_first_row(s,32)].contains("50%")
+}
