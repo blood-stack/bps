@@ -4,7 +4,8 @@ namespace bps
 pub struct Process {
     pub pid: u64, pub parent: u64, pub uid: u64, pub name: str,
     pub start: u64, pub ticks: u64, pub rss: u64, pub cpu: f64,
-    pub state: str, pub nice: i64, pub threads: u64, pub command: str
+    pub state: str, pub nice: i64, pub threads: u64, pub command: str,
+    pub user: str = "", pub lifetime: f64 = -1.0
 }
 
 fn process_uid(status: str, pid: u64) -> Option<u64> {

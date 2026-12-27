@@ -13,8 +13,14 @@ test "scan skips missing metadata and reads page size and clock ticks from auxv"
         assert read_process(12).is_none()
         std.sys.Fs.write("/proc/self/auxv", [6,0,0,0,0,0,0,0, 0,32,0,0,0,0,0,0, 17,0,0,0,0,0,0,0, 50,0,0,0,0,0,0,0])?
         assert read_process(13).is_none()
+        let unknown = read_processes()
+        assert unknown[0].user == "1000" && unknown[0].lifetime < 0.0
+        std.sys.Fs.create_dir("/etc")?
+        std.sys.write_text("/etc/passwd", "invalid\nalice:x:1000:200:Example:/home/alice:/bin/sh\n")?
+        std.sys.write_text("/proc/uptime", "20.0 1.0")?
         let before = read_processes()
         assert before.len() == 1 && before[0].rss == 32768
+        assert before[0].user == "alice" && before[0].lifetime == 0.11
         assert before[0].command == ""
         std.sys.write_text("/proc/12/cmdline", "scan\x00-v\x00")?
         let .Some(current) = read_process(12) else { assert false; return }

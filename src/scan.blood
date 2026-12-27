@@ -25,14 +25,36 @@ pub fn read_process(pid: u64) -> Option<Process> needs { std.sys.Fs } {
     read_pid(pid, aux_value(6)) // AT_PAGESZ
 }
 
+priv fn passwd_users() -> Map<u64, str> needs { std.sys.Fs } {
+    let users: Map<u64, str> = Map.new()
+    let text = std.sys.Fs.read_text("/etc/passwd") ?? ""
+    for line in text.lines() {
+        let fields = line.split(":")
+        if fields.len() != 7 || fields[0].is_empty() { continue }
+        let .Some(uid) = (try std.num.parse_u64(fields[2])).ok() else { continue }
+        if !users.contains(uid) { users.insert(uid, fields[0].clone()) }
+    }
+    users
+}
+
 pub fn read_processes() -> Vec<Process> needs { std.sys.Fs } {
     let page_size = aux_value(6)
     if page_size == 0 { return [] }
     let rows: Vec<Process> = []
+    let users = passwd_users()
+    let uptime = (std.sys.Fs.read_text("/proc/uptime") ?? "").split_whitespace()
+    let seconds = if uptime.len() == 0 { 0.0 } else { std.num.parse_f64(uptime[0]) ?? 0.0 }
+    let now = seconds * aux_value(17).to_f64()
     let entries = std.sys.Fs.list("/proc") ?? []
     for i in 0..entries.len() {
         let .Some(pid) = (try std.num.parse_u64(entries[i].name)).ok() else { continue }
-        if read_pid(pid, page_size) is .Some(p) { rows.push(move p) }
+        let .Some(p) = read_pid(pid, page_size) else { continue }
+        p.user = users.get(p.uid) ?? "${p.uid}"
+        if now > 0.0 && now.is_finite() {
+            let age = now - p.start.to_f64()
+            p.lifetime = p.ticks.to_f64() / (if age > 1.0 { age } else { 1.0 })
+        }
+        rows.push(move p)
     }
     rows
 }

@@ -52,3 +52,46 @@ test "direct CPU ranking puts unavailable observations last" {
     let rows = sorted_processes([initial, tree_fixture(9, 0, "ready")], "cpu direct", false, "")
     assert rows[0].pid == 9
 }
+
+test "extended regex searches PID name owner but matches the complete command" {
+    let browser = tree_fixture(32, 1, "Firefox")
+    browser.user = "alice"
+    let rows: Vec<Process> = [move browser, tree_fixture(2, 1, "Alpha")]
+    for pattern in ["!^Fire(fox|wall)$", "!^3[0-9]$", "!lic", "!run F.*", "ALICE"] {
+        let result = sorted_processes(rows, "name", false, pattern)
+        assert result.len() == 1 && result[0].pid == 32
+    }
+    for pattern in ["!firefox", "!run", "!["] {
+        assert sorted_processes(rows, "name", false, pattern).len() == 0
+    }
+    assert sorted_processes(rows, "name", false, "!").len() == 2
+}
+
+test "legacy names, owners and lifetime CPU use distinct sort values" {
+    let older = tree_fixture(8, 0, "Alpha")
+    older.command = "z"
+    older.user = "zz"
+    older.lifetime = 0.05
+    let newer = tree_fixture(2, 0, "Beta")
+    newer.command = "a"
+    newer.user = "aa"
+    newer.lifetime = 0.8
+    let rows: Vec<Process> = [move older, move newer]
+    assert sorted_processes(rows, "program", false, "")[0].pid == 8
+    for key in ["arguments", "user", "cpu lazy"] {
+        assert sorted_processes(rows, key, false, "")[0].pid == 2
+        assert sorted_processes(rows, key, true, "")[0].pid == 8
+    }
+}
+
+test "tree filters retain descendants and lazy sort boosts busy flat rows only" {
+    let hot = tree_fixture(4, 9, "child")
+    hot.cpu = 40.0
+    hot.lifetime = 0.02
+    let parent = tree_fixture(9, 1, "parent")
+    parent.lifetime = 0.1
+    let rows: Vec<Process> = [move hot, move parent, tree_fixture(3, 1, "unrelated")]
+    assert sorted_processes(rows, "cpu lazy", false, "")[0].pid == 4
+    let tree = sorted_processes(rows, "cpu lazy", false, "!^parent$", .Tree)
+    assert tree.len() == 2 && tree[0].pid == 9 && tree[1].pid == 4
+}

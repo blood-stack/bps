@@ -53,7 +53,7 @@ priv fn single_row(p: Process, depth: u64) -> TaskRow {
 
 priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
     let filter = if s.prompt == "filter" { s.input.clone() } else { s.filter.clone() }
-    let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter)
+    let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter, if s.tree { .Tree } else { .Flat })
     let rows: Vec<TaskRow> = []
     if s.tree {
         let hidden = std.u64.MAX

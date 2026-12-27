@@ -1,36 +1,79 @@
 namespace bps
 
 pub struct TreeRow { pub process: Process, pub depth: u64 }
+@derive(Copy) enum ProcessView { Flat, Tree }
 
 priv fn process_order(a: Process, b: Process, sort: str) -> std.Ordering {
     match sort {
         "pid" => b.pid.cmp(a.pid),
-        "name" => a.name.cmp(b.name),
-        "command" => a.command.cmp(b.command),
+        "name" | "program" => a.name.cmp(b.name),
+        "command" | "arguments" => a.command.cmp(b.command),
         "threads" => b.threads.cmp(a.threads),
-        "user" => a.uid.cmp(b.uid),
+        "user" => if a.user == b.user { a.uid.cmp(b.uid) } else { a.user.cmp(b.user) },
         "memory" => b.rss.cmp(a.rss),
-        // shortcut: rank by total ticks until the sampler supplies uptime for lifetime CPU.
-        "cpu lazy" => b.ticks.cmp(a.ticks),
+        "cpu lazy" => if a.lifetime > b.lifetime { .Less } else if a.lifetime < b.lifetime { .Greater } else { b.ticks.cmp(a.ticks) },
         _ => if a.cpu > b.cpu { .Less } else if a.cpu < b.cpu { .Greater } else { .Equal },
     }
 }
 
-// shortcut: literal filters and numeric owners until regex and username lookup are wired.
-pub fn sorted_processes(rows: Vec<Process>, sort: str, reversed: bool, filter: str) -> Vec<Process> {
+priv fn matches_process(p: Process, needle: str, pattern: Option<regex.Matcher>) -> bool {
+    if pattern is .Some(re) {
+        return re.is_match_bytes_at("${p.pid}", 0) || re.is_match_bytes_at(p.name, 0)
+            || re.matches(p.command) || re.is_match_bytes_at(p.user, 0)
+    }
+    needle == "" || needle == "!" || "${p.pid}".contains(needle) || "${p.uid}".contains(needle)
+        || std.text.ascii_lower_str(p.user).contains(needle)
+        || std.text.ascii_lower_str(p.name).contains(needle)
+        || std.text.ascii_lower_str(p.command).contains(needle)
+}
+
+// btop promotes up to eleven busy rows after ranking by lifetime CPU.
+priv fn promote_busy(mut rows: Vec<Process>) {
+    let peak = 10.0
+    let threshold = 30.0
+    let offset = 0u64
+    let moved = 0u64
+    for i in 0..rows.len() {
+        let cpu = rows[i].cpu
+        if i < 6 && cpu > peak { peak = cpu }
+        if i == 6 { threshold = if peak > 30.0 { peak } else { 10.0 } }
+        if i == offset && cpu > 30.0 { offset += 1 }
+        else if cpu > threshold {
+            let j = i
+            while j > offset { rows.swap(j, j - 1); j -= 1 }
+            moved += 1
+            if moved > 10 { break }
+        }
+    }
+}
+
+pub fn sorted_processes(rows: Vec<Process>, sort: str, reversed: bool, filter: str, mode: ProcessView = .Flat) -> Vec<Process> {
     let needle = std.text.ascii_lower_str(filter)
-    let out: Vec<Process> = Vec.new()
-    for p in rows {
-        if needle.len() == 0 || "${p.pid}".contains(needle) || "${p.uid}".contains(needle)
-            || std.text.ascii_lower_str(p.name).contains(needle)
-            || std.text.ascii_lower_str(p.command).contains(needle) {
-            out.push(p.clone())
+    let pattern: Option<regex.Matcher> = .None
+    if filter.len > 1 && filter.starts_with("!") {
+        pattern = (try regex.Matcher.compile(filter[1..filter.len], dialect: .PosixEre)).ok()
+        if pattern.is_none() { return [] }
+    }
+    let out: Vec<Process> = []
+    if mode is .Tree && filter != "" {
+        let parents: Set<u64> = Set.new()
+        for node in move process_tree(rows) {
+            let p = node.process
+            if parents.contains(p.parent) || matches_process(p, needle, pattern) {
+                let _ = parents.insert(p.pid)
+                out.push(move p)
+            }
+        }
+    } else {
+        for p in rows {
+            if matches_process(p, needle, pattern) { out.push(p.clone()) }
         }
     }
     out.sort_by(|a: Process, b: Process| -> std.Ordering {
         let order = process_order(a, b, sort)
         if order is .Equal { a.pid.cmp(b.pid) } else if reversed { order.reverse() } else { order }
     })
+    if mode is .Flat && !reversed && sort == "cpu lazy" { promote_busy(mut out) }
     out
 }
 
