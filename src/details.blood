@@ -9,8 +9,9 @@ struct PidDetail {
 }
 
 fn detail_query(s: Dashboard) -> DetailQuery {
-    if !s.details || s.selected >= s.rows.len() || s.rows[s.selected].members.len() == 0 { return DetailQuery {} }
+    if !s.details || s.dead.is_some() || s.selected >= s.rows.len() || s.rows[s.selected].members.len() == 0 { return DetailQuery {} }
     let p = s.rows[s.selected].members[0]
+    if p.state == "X" { return DetailQuery {} }
     DetailQuery { pid: p.pid, start: p.start, smaps: s.info_smaps }
 }
 
@@ -58,6 +59,7 @@ fn read_detail(query: DetailQuery, rows: Vec<Process>, uptime: Option<f64>) -> O
 }
 
 fn detail_history(mut s: Dashboard) {
+    if s.dead.is_some() { return }
     let query = detail_query(s)
     if query != s.detail_source {
         s.detail_source = query
@@ -78,15 +80,16 @@ fn detail_height(s: Dashboard, height: u64) -> u64 {
 
 fn detail_lines(s: Dashboard, width: u64) -> Vec<str> {
     let lines: Vec<str> = [" No selection", "", "", "", "", ""]
-    let q = detail_query(s)
-    if q.pid == 0 { return lines }
-    let p = s.rows[s.selected].members[0]
+    if s.dead.is_none() && (s.selected >= s.rows.len() || s.rows[s.selected].members.is_empty()) { return lines }
+    let p = if s.dead is .Some(dead) { dead.clone() } else { s.rows[s.selected].members[0].clone() }
+    let sample = if s.dead.is_some() { s.last_detail.clone() } else { s.snap.detail.clone() }
+    let state = if s.dead.is_some() || p.state == "X" { "Dead" } else { p.state.clone() }
     let parent = ""
     let elapsed = "—"
     let read = "—"
     let written = "—"
     let rss = p.rss
-    if s.snap.detail is .Some(d) && d.pid == p.pid && d.start == p.start {
+    if sample is .Some(d) && d.pid == p.pid && d.start == p.start {
         parent = d.parent.clone()
         if d.elapsed is .Some(t) { elapsed = "${t / 3600}h ${t / 60 % 60}m ${t % 60}s" }
         if d.read is .Some(n) { read = metric_size(s,n) }
@@ -94,10 +97,10 @@ fn detail_lines(s: Dashboard, width: u64) -> Vec<str> {
         rss = d.rss
     }
     lines[0] = " PID ${p.pid}  PPID ${p.parent} $parent  UID ${p.uid}  ${p.name}"
-    lines[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${metric_size(s,rss)}"
+    lines[1] = " State $state  Nice ${p.nice}  Threads ${p.threads}  RSS ${metric_size(s,rss)}"
     lines[2] = " ${p.command}"
     lines[3] = " Elapsed $elapsed  Read $read  Write $written"
-    if q != s.detail_source { return lines }
+    if p.pid != s.detail_source.pid || p.start != s.detail_source.start { return lines }
     let span = width.saturating_sub(24)
     let peak = 1.0
     for n in s.detail_rss { if n > peak { peak = n } }

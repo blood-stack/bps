@@ -16,6 +16,8 @@ pub struct TaskRow {
 }
 
 pub struct Dashboard {
+    tree_ready: bool = false, process_graphs: Map<str,Vec<f64>> = Map.new(),
+    dead: Option<Process> = .None, last_detail: Option<PidDetail> = .None,
     info_smaps: bool = false, filter_kernel: bool = false, aggregate: bool = false, follow_detailed: bool = true,
     detail_source: DetailQuery = DetailQuery {},
     detail_cpu: Vec<f64> = [], detail_rss: Vec<f64> = [],
@@ -66,13 +68,34 @@ priv fn single_row(p: Process, depth: u64) -> TaskRow {
     TaskRow { name: p.name.clone(), members: [p.clone()], cpu: p.cpu, rss: p.rss, depth }
 }
 
-priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
+priv fn auto_collapse(mut s: Dashboard, nodes: Vec<TreeRow>) {
+    if s.tree_ready || nodes.len() == 0 { return }
+    s.tree_ready = true
+    let threshold = std.num.parse_u64(s.metrics.lookup("proc_tree_auto_collapse") ?? "0") ?? 0
+    if threshold == 0 { return }
+    let counts: Map<u64,u64> = Map.new()
+    for node in nodes {
+        let parent = node.process.parent
+        let count = counts.lookup(parent) ?? 0
+        counts.insert(parent,count+1)
+    }
+    for node in nodes {
+        let p = node.process
+        if node.depth >= 2 && (counts.lookup(p.pid) ?? 0) >= threshold {
+            let _ = s.collapsed.insert("${p.pid}:${p.start}")
+        }
+    }
+}
+
+priv fn task_rows(mut s: Dashboard) -> Vec<TaskRow> {
+    if !s.tree { s.tree_ready = false }
     let filter = if s.prompt == "filter" { s.input.clone() } else { s.filter.clone() }
     let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter, if s.tree { .Tree } else { .Flat })
     if s.filter_kernel { procs.retain(|p: Process| -> bool { p.pid != 2 && p.parent != 2 }) }
     let rows: Vec<TaskRow> = []
     if s.tree {
         let nodes = process_tree(procs)
+        auto_collapse(mut s,nodes)
         let totals = subtree_totals(nodes, s.aggregate || s.collapsed.len() > 0)
         let hidden = std.u64.MAX
         for i in 0..nodes.len() {
@@ -108,7 +131,7 @@ priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
 }
 
 fn rebuild_rows(mut s: Dashboard) {
-    let rows = task_rows(s)
+    let rows = task_rows(mut s)
     if (!s.classic || s.follow || (s.details && s.follow_detailed)) && s.selected < s.rows.len() {
         let old = s.rows[s.selected]
         let found = false
@@ -122,10 +145,53 @@ fn rebuild_rows(mut s: Dashboard) {
                 break
             }
         }
-        if !found { s.follow = false; s.details = false }
+        if !found { s.follow = false; s.details = s.dead.is_some() }
     }
     s.rows = move rows
     clamp_selection(mut s)
+}
+
+priv fn process_tick(mut s: Dashboard, mut snap: Snapshot) {
+    if !s.details { s.dead = .None; s.last_detail = .None }
+    if s.details && s.dead.is_none() && s.selected < s.rows.len() && !s.rows[s.selected].members.is_empty() {
+        let p = s.rows[s.selected].members[0]
+        let present = for row in snap.processes { if row.pid == p.pid { break true } } else { false }
+        if !present {
+            s.dead = .Some(p.clone())
+            s.last_detail = s.snap.detail.clone()
+            s.follow = false
+        }
+    }
+    if !s.paused { return }
+    let alive: Map<u64,u64> = Map.new()
+    for p in snap.processes { alive.insert(p.pid,p.start) }
+    let keep = s.metrics.lookup("keep_dead_proc_usage") == .Some("true")
+    snap.processes = std.mem.replace(mut s.snap.processes, [])
+    for i in 0..snap.processes.len() {
+        let pid = snap.processes[i].pid
+        if alive.lookup(pid) == .Some(snap.processes[i].start) { continue }
+        snap.processes[i].state = "X"
+        if !keep { snap.processes[i].cpu = 0.0; snap.processes[i].rss = 0 }
+    }
+}
+
+priv fn process_graph_tick(mut s: Dashboard) {
+    if s.paused { return }
+    let next: Map<str,Vec<f64>> = Map.new()
+    if s.classic && s.show_proc && s.metrics.lookup("proc_cpu_graphs") != .Some("false") {
+        let cores = s.snap.cpu_cores.len().saturating_sub(1)
+        for i in s.scroll..std.num.min(s.rows.len(),s.scroll + s.page) {
+            let row = s.rows[i]
+            if row.members.is_empty() { continue }
+            let p = row.members[0]
+            let id = "${p.pid}:${p.start}"
+            let history = s.process_graphs.lookup(id) ?? []
+            history.push(if s.per_core || cores == 0 { row.cpu } else { row.cpu / cores.to_f64() })
+            if history.len() > 10 { history.drop_front(1) }
+            next.insert(move id,move history)
+        }
+    }
+    s.process_graphs = move next
 }
 
 pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
@@ -140,7 +206,7 @@ pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
     memory_tick(mut s,snap.memory)
     cpu_tick(mut s,snap)
     s.cpu_history.push(snap.cpu.unwrap_or(-1.0))
-    if s.paused { snap.processes = std.mem.replace(mut s.snap.processes, []) }
+    process_tick(mut s,mut snap)
     if s.gpu_index >= snap.gpus.len() { s.gpu_index = 0 }
     let gpu = if s.classic { s.gpu_index } else { 0u64 }
     s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[gpu].usage.unwrap_or(-1.0) })
@@ -168,6 +234,7 @@ pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
     s.snap = move snap
     rebuild_rows(mut s)
     detail_history(mut s)
+    process_graph_tick(mut s)
 }
 
 priv fn prepare_action(mut s: Dashboard, signal: i64, priority: i64) {
@@ -248,6 +315,14 @@ fn scroll_list(mut s: Dashboard, start: u64) {
 priv fn mapped_key(mut s: Dashboard, key: str) -> bool {
     if s.menu || s.options { return menu_key(mut s,key) }
     if key == "q" { return true }
+    if s.dead.is_some() && s.details {
+        if key == "enter" || key == "escape" || key == "v" {
+            s.dead = .None
+            s.last_detail = .None
+            s.details = false
+            if key != "v" { return false }
+        } else if key == "t" || key == "k" || key == "s" || key == "N" { return false }
+    }
     let visible = (!s.classic || s.show_proc) && s.selected >= s.scroll && s.selected - s.scroll < s.page && s.selected < s.rows.len()
     if !visible && (key == "enter" || key == "F" || key == "t" || key == "k" || key == "s" || key == "N") { return false }
     if s.tree && visible && (key == " " || key == "+" || key == "-" || key == "=" || key == "E" || key == "C") {
@@ -274,6 +349,7 @@ priv fn mapped_key(mut s: Dashboard, key: str) -> bool {
     if key == "/" || key == "f" { s.prompt = "filter"; s.input = s.filter.clone(); return false }
     if key == "t" || key == "k" || key == "s" || key == "N" {
         if s.selected >= s.rows.len() || s.dispatch.is_some() { return false }
+        if s.rows[s.selected].members.len() == 1 && s.rows[s.selected].members[0].state == "X" { return false }
         s.targets = s.rows[s.selected].members.clone()
         if key == "s" { s.prompt = "signal" }
         else if key == "N" { s.prompt = "priority" }

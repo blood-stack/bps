@@ -36,6 +36,7 @@ test "square corners respect terminal width and never modify task names" {
 test "background updates freeze only while overlays are open and sync is configurable" {
     let s = Screen {}
     s.settings = parse_config("background_update=false\nterminal_sync=false")
+    s.active = s.settings.clone()
     assert !terminal_probes(s.settings)
     s.dashboard.menu = true
     let _ = runtime_update(mut s,.Sample { snap: Snapshot { cpu: .Some(80.0) }, ms: 4, now: fixed_time() })
@@ -45,6 +46,7 @@ test "background updates freeze only while overlays are open and sync is configu
     assert s.dashboard.cpu_history == [60.0]
     assert s.clock == "13:04:05"
     s.settings = config_defaults()
+    s.active = s.settings.clone()
     assert terminal_probes(s.settings)
     s.dashboard.help = true
     let _ = runtime_update(mut s,.Sample { snap: Snapshot {}, ms: 4, now: fixed_time() })

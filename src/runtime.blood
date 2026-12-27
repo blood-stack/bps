@@ -164,6 +164,41 @@ fn refresh_palette(mut s: Screen) needs { std.sys.Fs } {
     s.palette = read_theme(name,s.theme_dir,s.lowcolor)
 }
 
+priv fn process_side(s: Screen) -> u64 {
+    if s.dashboard.classic && s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) { s.width / 3 } else { 0 }
+}
+
+priv fn process_edge(s: Screen) -> u64 {
+    if s.dashboard.metrics.lookup("proc_left") == .Some("true") { s.width - process_side(s) } else { s.width }
+}
+
+// All boundaries are between whole panels, never inside a display cluster.
+priv fn panel_split(line: str, cells: u64) -> u64 {
+    let x = 0u64
+    let i = 0u64
+    while i < line.len() && x < cells {
+        let glyph = line.cluster_at(i)
+        x += glyph.width
+        i = glyph.end
+    }
+    i
+}
+
+fn process_color(s: Screen, index: u64) -> tui.Color {
+    let d = s.dashboard
+    if index == d.selected { return s.palette.selected }
+    let cpu = d.rows[index].cpu
+    let color = s.palette.text
+    if d.metrics.lookup("proc_colors") != .Some("false") {
+        if cpu >= 80.0 { color = s.palette.warning }
+        else if cpu > 0.0 { color = s.palette.graph }
+    }
+    if d.metrics.lookup("proc_gradient") == .Some("false") || s.tty || s.lowcolor { return color }
+    let distance = std.num.max(index,d.selected) - std.num.min(index,d.selected)
+    let fade = std.num.min(115u64,distance*10)
+    tui.Color.tint(color,tui.Color.rgb(0,0,0),fade.to_u8())
+}
+
 fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
@@ -176,8 +211,27 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     let lines = dashboard(s.dashboard, width, height)
     if has_scrollbar(s) { draw_scrollbar(s,mut lines) } else { s.dragging = false }
     frame_appearance(s,mut lines,width)
+    let first = classic_first_row(s.dashboard,height)
+    let show_rows = s.dashboard.classic && s.dashboard.show_proc && !s.dashboard.help && !s.dashboard.menu && !s.dashboard.options
+    let side = process_side(s)
+    let left = process_edge(s) < width
     v.col(tui.Box {}) { mut col =>
         for i in 0..lines.len() {
+            let index = s.dashboard.scroll + i.saturating_sub(first)
+            if show_rows && i >= first && i < first + page && index < s.dashboard.rows.len() {
+                let color = process_color(s,index)
+                let active = index == s.dashboard.selected
+                if side == 0 { col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: color, bold: active }) }
+                else {
+                    let cells = if left { width-side } else { side }
+                    let at = panel_split(lines[i],cells)
+                    col.row(height: .fixed(1)) { mut line =>
+                        line.text_untrusted(lines[i][0..at], .{ width: .fixed(cells.to_u16()), foreground: if left { color } else { s.palette.text }, bold: left && active })
+                        line.text_untrusted(lines[i][at..lines[i].len()], .{ width: .fixed((width-cells).to_u16()), foreground: if left { s.palette.text } else { color }, bold: !left && active })
+                    }
+                }
+                continue
+            }
             let selected = lines[i].starts_with("│❯")
             let footer = i + 1 == height
             let color = if footer && s.dashboard.pending.is_some() { s.palette.warning }
@@ -194,8 +248,8 @@ fn runtime_update(mut s: Screen, move msg: Update) -> tui.Action {
     match move msg {
         .Sample { snap, ms, now } => {
             if (s.dashboard.menu || s.dashboard.options || s.dashboard.help) &&
-                s.settings.values.lookup("background_update") == .Some("false") { return .None }
-            let format = s.settings.values.lookup("clock_format") ?? ""
+                s.active.values.lookup("background_update") == .Some("false") { return .None }
+            let format = s.active.values.lookup("clock_format") ?? ""
             s.clock = clock_text(format,now,s.user,s.host,snap.sensors.uptime)
             if s.debug && s.dashboard.prompt.is_empty() { s.dashboard.message = "Debug · ${snap.processes.len()} processes · ${ms} ms collection" }
             dashboard_update(mut s.dashboard, move snap)
@@ -318,8 +372,10 @@ priv fn draw_scrollbar(s: Screen, mut lines: Vec<str>) {
     let bottom = first + s.dashboard.page
     for y in [first-1,thumb,bottom] {
         let icon = if y == thumb { "█│" } else if y == bottom { "▼╯" } else { "▲│" }
-        let line = dash_fit(lines[y],s.width - 2)
+        let edge = process_edge(s)
+        let line = dash_fit(lines[y],edge - 2)
         line.push(icon)
+        if edge < s.width { line.push(lines[y][panel_split(lines[y],edge)..lines[y].len()]) }
         lines[y] = move line
     }
 }
@@ -356,8 +412,10 @@ fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
         }
     } else {
         let first = if s.dashboard.classic { classic_first_row(s.dashboard,s.height) } else if s.height >= 10 { 7u64 } else { 1u64 }
-        if s.dashboard.classic && (!s.dashboard.show_proc || (s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) && col.to_u64() < s.width / 3)) { return "" }
-        if has_scrollbar(s) && button == 0 && ((click && col.to_u64() >= s.width - 2) || (kind == terminal.MOUSE_DRAG && s.dragging)) {
+        let edge = process_edge(s)
+        let side = if edge < s.width { 0u64 } else { process_side(s) }
+        if s.dashboard.classic && (!s.dashboard.show_proc || col.to_u64() < side || col.to_u64() >= edge) { return "" }
+        if has_scrollbar(s) && button == 0 && ((click && col.to_u64() >= edge - 2) || (kind == terminal.MOUSE_DRAG && s.dragging)) {
             let page = s.dashboard.page
             if click && y == first - 1 {
                 let start = s.dashboard.scroll.saturating_sub(page)
@@ -379,7 +437,6 @@ fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
         let index = s.dashboard.scroll + y - first
         if click && index < s.dashboard.rows.len() {
             if index == s.dashboard.selected {
-                let side = if s.dashboard.classic && s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) { s.width / 3 } else { 0u64 }
                 let indent = side + 1 + s.dashboard.rows[index].depth * 2
                 if s.dashboard.tree && col.to_u64() >= indent && col.to_u64() < indent + 3 { return " " }
                 return "enter"

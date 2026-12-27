@@ -335,8 +335,15 @@ priv fn pid_rows(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         let row = s.rows[idx]
         let label = if idx == s.selected { "❯  " } else { "   " }
         label.push(std.text.repeat(" ", std.num.min(row.depth, w / 4) * 2))
+        if !row.members.is_empty() && row.members[0].state == "X" { label.push("Dead ") }
         label.push(row.name)
-        let rss = dash_size(row.rss)
+        if w >= 62 && !row.members.is_empty() && s.metrics.lookup("proc_cpu_graphs") != .Some("false") {
+            let p = row.members[0]
+            let history = s.process_graphs.lookup("${p.pid}:${p.start}") ?? []
+            label = dash_fit(label,w-48)
+            label.push(metric_graph(s,"proc",history,5))
+        }
+        let rss = metric_size(s,row.rss)
         if s.mem_percent && s.snap.memory is .Some(m) && m.total > 0 {
             rss = dash_percent(100.0 * row.rss.to_f64() / m.total.to_f64())
         }
@@ -369,14 +376,16 @@ pub fn classic(s: Dashboard, width: u64, height: u64) -> Vec<str> {
         else if !s.show_proc { width } else if width >= 68 { width / 3 } else { 0u64 }
     let left_lines = if side > 0 { sidebar(s,side,body) } else { [] }
     let right_lines = if s.show_proc { pid_rows(s,width-side,height) } else { [] }
+    let proc_left = s.metrics.lookup("proc_left") == .Some("true")
     for i in 0..body {
         let line = ""
+        if proc_left && i < right_lines.len() { line.push(right_lines[i]) }
         if i < left_lines.len() {
             let split = s.metrics.lookup("mem_below_net") == .Some("true") && s.show_mem && s.show_net
             let index = if split { (i + body - std.num.min(6u64,body/2)) % body } else { i }
             line.push(left_lines[index])
         }
-        if i < right_lines.len() { line.push(right_lines[i]) }
+        if !proc_left && i < right_lines.len() { line.push(right_lines[i]) }
         lines.push(dash_fit(line,width))
     }
     if top >= 6 && s.metrics.lookup("cpu_bottom") == .Some("true") {

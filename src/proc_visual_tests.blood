@@ -1,0 +1,77 @@
+namespace bps
+
+priv fn visual_pid(pid: u64, parent: u64) -> Process {
+    Process { pid, parent, uid: 1, name:"item$pid", command:"example", state:"S", start:pid,
+        ticks:5, threads:1, nice:0, cpu:75.0, rss:1024 }
+}
+
+test "left process panel includes graphs and handles mouse on its own side" {
+    let s = Screen { width: 120, height: 24, dashboard: Dashboard { classic:true } }
+    s.dashboard.metrics.insert("proc_left","true")
+    dashboard_update(mut s.dashboard,Snapshot { processes:[visual_pid(1,0),visual_pid(2,1)] })
+    let lines = classic(s.dashboard,120,24)
+    assert lines[8].starts_with("╭─ Processes") && lines[10].starts_with("│❯")
+    assert lines[10].contains(metric_graph(s.dashboard,"proc",[75.0],5))
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:11, col:2, mods:0 }) == ""
+    assert s.dashboard.selected == 1
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:10, col:110, mods:0 }) == ""
+    assert s.dashboard.selected == 1
+    s.dashboard.metrics.insert("proc_cpu_graphs","false")
+    assert !classic(s.dashboard,120,24)[10].contains(metric_graph(s.dashboard,"proc",[75.0],5))
+    s.dashboard.metrics.insert("proc_gradient","false")
+    assert process_color(s,0) != s.palette.text
+    s.dashboard.metrics.insert("proc_colors","false")
+    assert process_color(s,0) == s.palette.text
+    s.dashboard.metrics.insert("proc_gradient","true")
+    assert process_color(s,0) != s.palette.text
+}
+
+test "tree threshold affects only busy grandchildren once on entry" {
+    let s = Dashboard { classic:true, tree:true }
+    s.metrics.insert("proc_tree_auto_collapse","2")
+    let rows: Vec<Process> = [visual_pid(1,0),visual_pid(2,1),visual_pid(3,2),visual_pid(4,3),visual_pid(5,3)]
+    dashboard_update(mut s,Snapshot { processes:rows.clone() })
+    assert s.rows.len() == 3 && s.rows[2].rss == 3072
+    s.selected = 2
+    assert !dashboard_key(mut s,"+")
+    dashboard_update(mut s,Snapshot { processes:move rows })
+    assert s.rows.len() == 5
+}
+
+test "dead details stay read only until dismissed and paused usage follows configuration" {
+    let s = Dashboard { classic:true, details:true }
+    dashboard_update(mut s,Snapshot { processes:[visual_pid(4,1)] })
+    dashboard_update(mut s,Snapshot { processes:[visual_pid(5,1)] })
+    assert s.details && detail_lines(s,90)[1].contains("Dead") && detail_lines(s,90)[0].contains("PID 4")
+    assert detail_query(s).pid == 0
+    assert !dashboard_key(mut s,"k") && s.pending.is_none()
+    assert !dashboard_key(mut s,"enter") && !s.details
+    for keep in ["false","true"] {
+        let d = Dashboard { classic:true }
+        d.metrics.insert("keep_dead_proc_usage",keep.clone())
+        dashboard_update(mut d,Snapshot { processes:[visual_pid(4,1)] })
+        d.paused = true
+        dashboard_update(mut d,Snapshot {})
+        assert d.rows[0].members[0].state == "X"
+        assert (d.rows[0].rss == 1024) == (keep == "true")
+        assert (d.rows[0].cpu == 75.0) == (keep == "true")
+    }
+}
+
+test "left scrollbar preserves adjacent panel and graphs follow the PID across sorting" {
+    let s = Screen { dashboard: Dashboard { classic:true } }
+    s.dashboard.metrics.insert("proc_left","true")
+    let rows: Vec<Process> = []
+    for i in 1..41 { rows.push(visual_pid(i,0)) }
+    dashboard_update(mut s.dashboard,Snapshot { processes:rows.clone() })
+    let visible = s.dashboard.rows[0].members[0].pid
+    for i in 0..rows.len() { if rows[i].pid == visible { rows[i].cpu = 99.0 } }
+    dashboard_update(mut s.dashboard,Snapshot { processes:move rows })
+    let history = s.dashboard.process_graphs.lookup("$visible:$visible") ?? []
+    assert history.len() == 2 && history[0] == 75.0 && history[1] == 99.0
+    let app = tui.TestApp.new<Update>(120,24)
+    app.draw { mut v => draw_dashboard(mut s,mut v) }
+    assert app.contains("█││") && app.contains("Memory")
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:10, col:78, mods:0 }) == ""
+    assert s.dragging
+}
