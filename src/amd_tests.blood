@@ -1,0 +1,45 @@
+namespace bps
+
+test "AMD sysfs ignores connector duplicates and non-AMD cards, keeps partial metrics" {
+    provide { std.sys.MemFs } {
+        assert read_amd().len() == 0
+        for dir in ["/sys", "/sys/class", "/sys/class/drm"] { std.sys.Fs.create_dir(dir)? }
+        for entry in ["card2", "card2-HDMI-A-1", "renderD128", "card3", "card4"] {
+            let path = "/sys/class/drm/$entry"
+            std.sys.Fs.create_dir(path)?
+            std.sys.Fs.create_dir("$path/device")?
+            std.sys.write_text("$path/device/vendor", if entry == "card4" { "0x8086" } else { "0x1002\n" })?
+            std.sys.write_text("$path/device/gpu_busy_percent", "45\n")?
+        }
+        let dev = "/sys/class/drm/card2/device"
+        std.sys.write_text("$dev/product_name", "Radeon Test\n")?
+        std.sys.write_text("$dev/mem_info_vram_total", "8589934592\n")?
+        std.sys.write_text("$dev/mem_info_vram_used", "1073741824\n")?
+        let hw = "$dev/hwmon/hwmon7"
+        std.sys.Fs.create_dir("$dev/hwmon")?
+        std.sys.Fs.create_dir(hw)?
+        std.sys.write_text("$hw/name", "amdgpu\n")?
+        std.sys.write_text("$hw/temp1_input", "56750\n")?
+        std.sys.write_text("$hw/power1_average", "71250000")?
+        std.sys.write_text("$hw/power1_input", "70000000")?
+        std.sys.write_text("$hw/freq1_input", "1500000000")?
+        std.sys.write_text("$hw/freq2_input", "800000000")?
+        std.sys.write_text("$hw/pwm1", "51")?
+        let cards = read_amd()
+        assert cards.len() == 2
+        assert cards[0].name == "Radeon Test" && cards[0].usage == .Some(45.0)
+        assert cards[0].used == .Some(1073741824) && cards[0].total == .Some(8589934592)
+        assert cards[0].temp == .Some(56.75) && cards[0].power == .Some(71.25)
+        assert cards[0].core_mhz == .Some(1500.0) && cards[0].memory_mhz == .Some(800.0)
+        assert cards[0].fan == .Some(20.0)
+        assert cards[1].usage == .Some(45.0) && cards[1].temp.is_none() && cards[1].used.is_none()
+        std.sys.write_text("$hw/power1_average", "invalid")?
+        std.sys.write_text("$dev/gpu_busy_percent", "101")?
+        std.sys.write_text("$hw/pwm1", "-1")?
+        std.sys.write_text("$dev/mem_info_vram_used", "9999999999")?
+        std.sys.write_text("/sys/class/drm/card3/device/gpu_busy_percent", "unavailable")?
+        let changed = read_amd()
+        assert changed.len() == 1 && changed[0].used.is_none()
+        assert changed[0].power == .Some(70.0) && changed[0].usage.is_none() && changed[0].fan.is_none()
+    }
+}

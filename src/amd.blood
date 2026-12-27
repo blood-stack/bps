@@ -1,0 +1,52 @@
+namespace bps
+
+fn amd_value(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())
+}
+
+fn amd_percent(value: Option<u64>, max: u64) -> Option<f64> {
+    if value is .Some(n) && n <= max { return .Some(n.to_f64() * 100.0 / max.to_f64()) }
+    .None
+}
+
+fn amd_hwmon(dev: str) -> Option<str> needs { std.sys.Fs } {
+    let dirs = std.sys.Fs.list("$dev/hwmon") ?? []
+    for dir in dirs {
+        let path = std.path.join("$dev/hwmon", dir.name)
+        if (std.sys.Fs.read_text("$path/name") ?? "").trim() == "amdgpu" { return .Some(path) }
+    }
+    .None
+}
+
+pub fn read_amd() -> Vec<GpuSample> needs { std.sys.Fs } {
+    let cards: Vec<GpuSample> = []
+    let entries = std.sys.Fs.list("/sys/class/drm") ?? []
+    for entry in entries {
+        let card = entry.name.clone()
+        if !card.starts_with("card") || (try std.num.parse_u64(card[4..card.len])).ok().is_none() { continue }
+        let dev = "/sys/class/drm/$card/device"
+        if (std.sys.Fs.read_text("$dev/vendor") ?? "").trim() != "0x1002" { continue }
+        let product = (std.sys.Fs.read_text("$dev/product_name") ?? "").trim()
+        let gpu = GpuSample {
+            name: if product.len == 0 { "AMD GPU ($card)" } else { move product },
+            usage: amd_percent(amd_value("$dev/gpu_busy_percent"), 100),
+            used: amd_value("$dev/mem_info_vram_used"), total: amd_value("$dev/mem_info_vram_total"),
+            temp: .None, power: .None, core_mhz: .None, memory_mhz: .None, fan: .None
+        }
+        if amd_hwmon(dev) is .Some(hw) {
+            let temp: Option<i64> = try std.num.parse_i64((std.sys.Fs.read_text("$hw/temp1_input") ?? "").trim())
+            if temp is .Some(t) { gpu.temp = .Some(t.to_f64() / 1000.0) }
+            let watts = amd_value("$hw/power1_average")
+            if watts.is_none() { watts = amd_value("$hw/power1_input") }
+            if watts is .Some(w) { gpu.power = .Some(w.to_f64() / 1000000.0) }
+            if amd_value("$hw/freq1_input") is .Some(hz) { gpu.core_mhz = .Some(hz.to_f64() / 1000000.0) }
+            if amd_value("$hw/freq2_input") is .Some(hz) { gpu.memory_mhz = .Some(hz.to_f64() / 1000000.0) }
+            gpu.fan = amd_percent(amd_value("$hw/pwm1"), 255)
+        }
+        if gpu.used is .Some(used) && gpu.total is .Some(total) && used > total { gpu.used = .None }
+        if gpu.usage.is_none() && gpu.used.is_none() && gpu.total.is_none() && gpu.temp.is_none()
+            && gpu.power.is_none() && gpu.core_mhz.is_none() && gpu.memory_mhz.is_none() && gpu.fan.is_none() { continue }
+        cards.push(move gpu)
+    }
+    cards
+}
