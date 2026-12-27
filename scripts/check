@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+blood check
+blood lint
+blood test
+scripts/build
+version=$(build/bps --version)
+if [ "$version" != 'bps 0.1.0' ]; then
+    printf 'Expected bps 0.1.0, got %s\n' "$version" >&2
+    exit 1
+fi
+tests/install
