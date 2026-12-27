@@ -146,8 +146,8 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | Done | Card | Owner and contract | Check | Subject |
 |---|---|---|---|---|
 | [x] | bootstrap | workspace, scripts, main → version | scripts/check | feat: bootstrap bps release build and version CLI |
-| [ ] | parity-spec | docs/parity.md, fixtures → pinned inventory | scripts/parity | feat: implement parity-spec |
-| [ ] | sampling | sampling → counter deltas and snapshots | blood test sampling_tests.blood | feat: implement sampling |
+| [x] | parity-spec | docs/parity.md, fixtures → pinned inventory | scripts/parity | test: verify pinned parity inventory |
+| [ ] | sampling | src/cpu, memory, io → counter deltas and snapshots | scripts/check | feat: implement sampling |
 | [ ] | processes | processes → PID snapshots and trees | blood test processes_tests.blood | feat: implement processes |
 | [ ] | group-actions | groups → frozen targets and outcomes | blood test groups_tests.blood | feat: implement group-actions |
 | [ ] | gpu | gpu → optional device readings | blood test gpu_tests.blood | feat: implement gpu |
@@ -163,3 +163,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 
 - Bootstrap passed `scripts/check` with one test, zero lint findings, release build and disposable install. The version-only binary remains in build until the monitor is usable.
 - Pinned btop reference lives in ignored `.ref/btop`. Blood source lives in sibling `../official/blood-code` at tag v0.0.25.
+- `scripts/parity` passed against the pinned checkout. Runtime coverage tracked in [matrix](../docs/parity.md).

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+ref=${1:-.ref/btop}
+test "$(git -C "$ref" rev-parse HEAD)" = cf1da5900b1e9eaa1c20fd7148dd812b43340b8a
+for area in settings controls panels; do
+    "scripts/$area-check" "$ref"
+done
