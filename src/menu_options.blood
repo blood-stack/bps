@@ -1,0 +1,153 @@
+namespace bps
+
+fn option_keys(tab: u64) -> Vec<str> {
+    match tab {
+        0 => ["color_theme","theme_background","truecolor","force_tty","vim_keys","disable_mouse","disable_presets",
+            "presets","shown_boxes","update_ms","rounded_corners","terminal_sync","graph_symbol","clock_format",
+            "base_10_sizes","background_update","show_battery","selected_battery","show_battery_watts","log_level",
+            "save_config_on_exit","classic"],
+        1 => ["cpu_bottom","graph_symbol_cpu","cpu_graph_upper","cpu_graph_lower","cpu_invert_lower","cpu_single_graph",
+            "show_gpu_info","check_temp","cpu_sensor","show_coretemp","cpu_core_map","temp_scale","show_cpu_freq",
+            "freq_mode","custom_cpu_name","show_uptime","show_cpu_watts"],
+        2 => ["nvml_measure_pcie_speeds","rsmi_measure_pcie_speeds","graph_symbol_gpu","gpu_mirror_graph","shown_gpus",
+            "custom_gpu_name0","custom_gpu_name1","custom_gpu_name2","custom_gpu_name3","custom_gpu_name4","custom_gpu_name5"],
+        3 => ["mem_below_net","graph_symbol_mem","mem_graphs","show_disks","show_io_stat","io_mode","io_graph_combined",
+            "io_graph_speeds","show_swap","swap_disk","only_physical","use_fstab","zfs_hide_datasets","disk_free_priv",
+            "disks_filter","zfs_arc_cached"],
+        4 => ["graph_symbol_net","swap_upload_download","net_download","net_upload","net_auto","net_sync","net_iface","base_10_bitrate"],
+        _ => ["proc_left","graph_symbol_proc","proc_sorting","proc_reversed","proc_tree","proc_aggregate","proc_tree_auto_collapse",
+            "proc_colors","proc_gradient","proc_per_core","proc_mem_bytes","keep_dead_proc_usage","proc_cpu_graphs",
+            "proc_info_smaps","proc_filter_kernel","proc_follow_detailed"],
+    }
+}
+
+fn option_tabs() -> Vec<str> { ["General","CPU","GPU","Mem","Net","Proc"] }
+
+fn option_label(name: str) -> str {
+    if name == "update_ms" { return "Update interval (ms)" }
+    if name == "classic" { return "Classic layout" }
+    let words = name.replace("_"," ")
+    "${std.text.ascii_upper_str(words[0..1].clone())}${words[1..words.len()]}"
+}
+
+fn option_hint(name: str) -> str {
+    match name {
+        "theme_background" | "rsmi_measure_pcie_speeds" => "Stored only · unavailable in bps",
+        "terminal_sync" | "log_level" => "Stored · support depends on terminal and build",
+        "force_tty" | "truecolor" | "disable_mouse" => "Restart for full terminal changes",
+        "io_graph_speeds" => "Mount:speed in MiB/s, separated by spaces",
+        "update_ms" => "100–86400000 ms · Enter to type",
+        "net_download" | "net_upload" => "Fixed graph maximum in Mib/s",
+        "net_iface" => "Interface name · empty for automatic selection",
+        "shown_boxes" => "Space-separated panels, e.g. cpu mem net proc gpu0",
+        "presets" => "box:position:symbol · separate presets with spaces",
+        "shown_gpus" => "Space-separated vendors · nvidia amd intel",
+        "cpu_core_map" => "Space-separated core:sensor pairs",
+        "save_config_on_exit" => "Turning off saves current settings immediately",
+        _ => "← → Change   Enter Edit   Esc Back",
+    }
+}
+
+priv fn option_choices(name: str) -> Vec<str> {
+    if name == "graph_symbol" { return ["braille","block","tty"] }
+    if name.starts_with("graph_symbol_") { return ["default","braille","block","tty"] }
+    match name {
+        "proc_sorting" => ["pid","name","command","threads","user","memory","cpu direct","cpu lazy"],
+        "log_level" => ["DISABLED","ERROR","WARNING","INFO","DEBUG"],
+        "temp_scale" => ["celsius","fahrenheit","kelvin","rankine"],
+        "freq_mode" => ["first","range","lowest","highest","average"],
+        "base_10_bitrate" => ["Auto","True","False"],
+        "show_gpu_info" => ["Auto","On","Off"],
+        "disable_presets" => ["Off","Default","Custom","All"],
+        "cpu_graph_upper" | "cpu_graph_lower" => ["Auto","total","user","nice","system","idle","iowait","irq","softirq","steal","gpu-totals",
+            "gpu-average","gpu-vram-total","gpu-vram-totals","gpu-pwr-total","gpu-pwr-totals"],
+        _ => [],
+    }
+}
+
+fn open_options(mut s: Dashboard) {
+    s.option_tab = 0
+    s.option_index = 0
+    s.option_editing = false
+    s.options = true
+    let c = if s.metrics.is_empty() { config_defaults() } else { Config { values:s.metrics.clone() } }
+    let live = config_changes(c,s)
+    s.metrics = move live.values
+}
+
+priv fn commit_option(mut s: Dashboard, name: str, value: str) {
+    if value.contains("\"") || value.contains("\n") || value.contains("\r") || value.contains("\x00") || !config_valid(name,value) {
+        s.message = "Invalid value for $name"
+        return
+    }
+    if name == "shown_gpus" {
+        for vendor in value.split_whitespace() {
+            if vendor != "nvidia" && vendor != "amd" && vendor != "intel" && vendor != "apple" {
+                s.message = "Unknown GPU vendor"
+                return
+            }
+        }
+    }
+    let live = Config { values:s.metrics.clone() }
+    live.values.insert(name.clone(),value.clone())
+    apply_config(live,mut s)
+    if name == "shown_boxes" || name == "classic" { s.details = false }
+    if name == "net_iface" {
+        for i in 0..s.snap.interfaces.len() {
+            if s.snap.interfaces[i].name == value { s.iface = i; s.rx_history = []; s.tx_history = []; break }
+        }
+    }
+    if name.starts_with("proc_") || name == "classic" { rebuild_rows(mut s) }
+    s.option_editing = false
+    s.input = ""
+    s.option_changed = name.clone()
+}
+
+fn edit_option(mut s: Dashboard, key: str) {
+    let name = option_keys(s.option_tab)[s.option_index].clone()
+    if key == "escape" { s.option_editing = false; s.input = ""; return }
+    if key == "enter" { let value = s.input.clone(); commit_option(mut s,name,value); return }
+    if key == "delete" { s.input = ""; s.option_cursor = 0; return }
+    if key == "home" { s.option_cursor = 0; return }
+    if key == "end" { s.option_cursor = s.input.len(); return }
+    let pos = s.option_cursor
+    if key == "right" && pos < s.input.len() { s.option_cursor = s.input.cluster_at(pos).end; return }
+    if (key == "left" || key == "backspace") && pos > 0 {
+        s.option_cursor = std.text.floor_char_boundary(s.input,pos-1)
+        if key == "backspace" { s.input = "${s.input[0..s.option_cursor]}${s.input[pos..s.input.len()]}" }
+    } else if std.text.char_count(key) == 1 && s.input.len() < 4096 {
+        s.input = "${s.input[0..pos]}$key${s.input[pos..s.input.len()]}"
+        s.option_cursor += key.len()
+    }
+}
+
+fn change_option(mut s: Dashboard, key: str) {
+    let name = option_keys(s.option_tab)[s.option_index].clone()
+    let old = s.metrics.lookup(name) ?? ""
+    let back = key == "left"
+    if name == "color_theme" {
+        if s.themes.is_empty() { return }
+        let i = 0u64
+        for j in 0..s.themes.len() { if s.themes[j] == old { i = j; break } }
+        let theme = s.themes[cycle_index(i,s.themes.len(),back)].clone()
+        commit_option(mut s,name,theme)
+        return
+    }
+    let choices = option_choices(name)
+    if !choices.is_empty() {
+        let i = 0u64
+        for j in 0..choices.len() { if choices[j] == old { i = j; break } }
+        commit_option(mut s,name,choices[cycle_index(i,choices.len(),back)])
+        return
+    }
+    if config_number(name) && (back || key == "right") {
+        let n = std.num.parse_u64(old) ?? 0
+        let step = if name == "update_ms" { 100u64 } else { 1u64 }
+        let next = if back { n.saturating_sub(step) } else { n + step }
+        commit_option(mut s,name,"$next")
+    } else {
+        let d = config_defaults().values.lookup(name) ?? ""
+        if d == "true" || d == "false" { commit_option(mut s,name,if old == "true" { "false" } else { "true" }) }
+        else { s.input = old.clone(); s.option_cursor = old.len(); s.option_editing = true }
+    }
+}

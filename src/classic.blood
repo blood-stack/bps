@@ -39,25 +39,51 @@ pub fn classic_page(s: Dashboard, height: u64) -> u64 {
 }
 
 fn classic_menu(s: Dashboard, width: u64, height: u64) -> Vec<str> {
-    let options = s.options
-    let labels: Vec<str> = if options {
-        ["Color theme       ${s.theme_name}", "Update interval   ${s.update_ms} ms", "Per-core CPU      ${s.per_core}", "Process tree      ${s.tree}",
-         "Memory percent    ${s.mem_percent}", "Disks             ${s.show_disks}",
-         "Disk I/O          ${s.io_mode}", "Reverse sort      ${s.reversed}", "Network auto      ${s.net_auto}",
-         "Network sync      ${s.net_sync}", "Classic layout    ${s.classic}"]
-    } else { ["Options", "Help", "Quit"] }
-    let selected = if options { s.option_index } else { s.menu_index }
-    let start = if options { option_start(selected,height) } else { 0u64 }
+    let labels: Vec<str> = if s.options { option_keys(s.option_tab) } else { ["Options","Help","Quit"] }
+    let selected = if s.options { s.option_index } else { s.menu_index }
+    let start = if s.options { option_start(selected,height) } else { 0u64 }
     let count = std.num.min(labels.len() - start,std.num.max(1u64,height.saturating_sub(3)))
     let lines: Vec<str> = []
+    let title = "Menu"
+    let hint = " ↑ ↓ Select   Enter Choose   Esc Back"
+    if s.options {
+        title = ""
+        let tabs = option_tabs()
+        for i in 0..tabs.len() {
+            let text = "${i+1} ${tabs[i]}"
+            title.push(if s.option_tab == i { "[$text]" } else { " $text " })
+        }
+        if width < 50 { title = "Options · ${tabs[s.option_tab]} · Tab" }
+        hint = " Tab Category   ${option_hint(labels[selected])}"
+        if s.option_editing { hint = " Enter Apply   Esc Cancel   Del Clear   ← → Move" }
+        if !s.message.is_empty() { hint = " ${s.message}" }
+    }
     for i in 0..height {
-        if i == 0 { lines.push(dash_title(if options { "Options" } else { "Menu" }, width)) }
+        if i == 0 { lines.push(dash_title(title,width)) }
         else if i <= count {
-            let mark = if start + i == selected + 1 { "❯" } else { " " }
-            lines.push(dash_box("$mark ${labels[start+i-1]}", width))
+            let index = start + i - 1
+            let mark = if index == selected { "❯" } else { " " }
+            let name = labels[index]
+            if s.options {
+                let value = s.metrics.lookup(name) ?? ""
+                let label = dash_fit(option_label(name),std.num.min(width/2,27u64))
+                if index == selected && s.option_editing {
+                    let remaining = width.saturating_sub(label.str_width() + 6)
+                    let pos = s.option_cursor
+                    while pos > 0 && remaining > 0 {
+                        let prev = std.text.floor_char_boundary(s.input,pos-1)
+                        let size = std.num.max(1u64,s.input[prev..pos].str_width())
+                        if size > remaining { break }
+                        remaining -= size
+                        pos = prev
+                    }
+                    value = "${s.input[pos..s.option_cursor]}▏${s.input[s.option_cursor..s.input.len()]}"
+                }
+                lines.push(dash_box("$mark $label $value",width))
+            } else { lines.push(dash_box("$mark $name",width)) }
         } else if i == count + 1 { lines.push(dash_bottom(width)) }
-        else if i + 1 == height { lines.push(dash_fit(" ↑ ↓ Select   ← → Change   Enter Choose   Esc Back", width)) }
-        else { lines.push(dash_fit("", width)) }
+        else if i + 1 == height { lines.push(dash_fit(hint,width)) }
+        else { lines.push(dash_fit("",width)) }
     }
     lines
 }

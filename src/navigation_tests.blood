@@ -12,7 +12,9 @@ test "classic presets and panel toggles keep a visible panel" {
 
 test "menu, options and network controls are modal" {
     let s = Dashboard {}
-    for key in ["v","m","enter","down","right"] { assert !dashboard_key(mut s,key) }
+    for key in ["v","m","enter"] { assert !dashboard_key(mut s,key) }
+    for _ in 0..9 { assert !dashboard_key(mut s,"down") }
+    assert !dashboard_key(mut s,"right")
     assert s.options && s.update_ms == 1100
     for key in ["escape","d","i","c","%","u"] { assert !dashboard_key(mut s,key) }
     assert !s.options && !s.show_disks && s.io_mode && s.per_core && s.mem_percent && s.paused
@@ -129,4 +131,73 @@ test "unrendered process rows cannot start an action" {
     dashboard_page(mut s,0)
     for key in ["t","k","s","N","enter"] { assert !dashboard_key(mut s,key) }
     assert s.prompt.is_empty() && s.pending.is_none() && !s.details
+}
+
+test "six option categories cover every saved setting exactly once" {
+    let keys: Set<str> = Set.new()
+    let defaults = config_defaults()
+    for tab in 0..6 {
+        for key in option_keys(tab) {
+            assert defaults.values.contains(key)
+            assert keys.insert(key.clone())
+        }
+    }
+    assert keys.len() == defaults.values.len()
+}
+
+test "options edit a numeric limit with validation and cancel text without dispatch" {
+    let s = Dashboard {}
+    apply_config(parse_config("vim_keys=true"),mut s)
+    for key in ["f2","5","down","down","enter","delete","-","1","enter"] { assert !dashboard_key(mut s,key) }
+    assert s.option_editing && s.net_download == 100 && !s.message.is_empty()
+    for key in ["delete","4","2","enter"] { assert !dashboard_key(mut s,key) }
+    assert !s.option_editing && s.net_download == 42
+    for key in ["down","down","down","down","e","k","q","H","K","t","j"] { assert !dashboard_key(mut s,key) }
+    assert s.input == "kqHKtj"
+    assert !dashboard_key(mut s,"escape") && s.options && !s.option_editing
+    assert s.metrics.lookup("net_iface") == .Some("") && s.pending.is_none() && s.dispatch.is_none()
+    assert !dashboard_key(mut s,"tab") && s.option_tab == 5 && s.option_index == 0
+    assert !dashboard_key(mut s,"shift_tab") && s.option_tab == 4
+}
+
+test "edited settings survive a restart and preserve file comments" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test/bps")?
+        std.sys.write_text("/test/bps/bps.conf","# retained\nvim_keys = false\n")?
+        let c = load_config("/test")
+        let s = Dashboard {}
+        apply_config(c,mut s)
+        for key in ["f2","down","down","down","down","right","2","right","escape"] { assert !dashboard_key(mut s,key) }
+        assert s.vim_keys && s.metrics.lookup("cpu_bottom") == .Some("true")
+        assert save_config(c,s)
+        let loaded = load_config("/test")
+        assert loaded.values.lookup("vim_keys") == .Some("true") && loaded.values.lookup("cpu_bottom") == .Some("true")
+        assert std.sys.Fs.read_text("/test/bps/bps.conf")?.starts_with("# retained")
+    }
+}
+
+test "mouse selects category and changes the visible option on a short page" {
+    let s = Screen { width:80, height:8 }
+    apply_config(config_defaults(),mut s.dashboard)
+    assert !dashboard_key(mut s.dashboard,"f2")
+    let key = mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:0, col:16, mods:0 })
+    assert !dashboard_key(mut s.dashboard,key) && s.dashboard.option_tab == 1
+    let first = mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:1, col:60, mods:0 })
+    assert !dashboard_key(mut s.dashboard,first)
+    assert s.dashboard.metrics.lookup("cpu_bottom") == .Some("true")
+    let app = tui.TestApp.new<Update>(80,8)
+    app.draw { mut v => draw_dashboard(mut s,mut v) }
+    assert !dashboard_key(mut s.dashboard,"page_down") && s.dashboard.option_index == 5
+    assert classic_menu(s.dashboard,80,8)[1].contains("Cpu single graph")
+}
+
+test "a long option keeps the cursor on screen while editing" {
+    let s = Dashboard {}
+    apply_config(config_defaults(),mut s)
+    assert !dashboard_key(mut s,"f2")
+    for _ in 0..7 { assert !dashboard_key(mut s,"down") }
+    assert !dashboard_key(mut s,"e")
+    assert classic_menu(s,46,16)[8].contains("▏")
+    assert !dashboard_key(mut s,"home")
+    assert classic_menu(s,46,16)[8].contains("▏cpu")
 }

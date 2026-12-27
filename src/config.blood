@@ -103,7 +103,7 @@ pub fn config_defaults() -> Config {
     c
 }
 
-priv fn config_number(key: str) -> bool {
+fn config_number(key: str) -> bool {
     key == "update_ms" || key == "proc_tree_auto_collapse" || key == "net_download" || key == "net_upload"
 }
 
@@ -113,7 +113,7 @@ priv fn config_box(item: str) -> bool {
     config_choice(item, ["cpu","mem","net","proc","gpu0","gpu1","gpu2","gpu3","gpu4","gpu5"])
 }
 
-priv fn config_valid(key: str, v: str) -> bool {
+fn config_valid(key: str, v: str) -> bool {
     if config_number(key) {
         let .Some(n) = (try std.num.parse_u64(v)).ok() else { return false }
         if key == "update_ms" { return n >= 100 && n <= 86400000 }
@@ -274,8 +274,9 @@ pub fn apply_config(c: Config, mut s: Dashboard) {
     }
 }
 
-priv fn config_changes(c: Config, s: Dashboard) -> Config {
+fn config_changes(c: Config, s: Dashboard) -> Config {
     let next = c.clone()
+    if !s.metrics.is_empty() { next.values = s.metrics.clone() }
     next.values.insert("classic", "${s.classic}")
     next.values.insert("update_ms", "${s.update_ms}")
     next.values.insert("color_theme",s.theme_name.clone())
@@ -288,7 +289,7 @@ priv fn config_changes(c: Config, s: Dashboard) -> Config {
     next.values.insert("show_disks", "${s.show_disks}")
     next.values.insert("io_mode", "${s.io_mode}")
     let prior = Dashboard {}
-    apply_config(c, mut prior)
+    apply_config(next, mut prior)
     if prior.sort != s.sort { next.values.insert("proc_sorting", s.sort.clone()) }
     if s.show_cpu != prior.show_cpu || s.show_mem != prior.show_mem || s.show_net != prior.show_net
         || s.show_proc != prior.show_proc || s.show_gpu != prior.show_gpu || s.gpu_index != prior.gpu_index {
@@ -329,7 +330,12 @@ priv fn config_patch(old: str, before: Config, after: Config) -> str {
 }
 
 pub fn save_config(c: Config, s: Dashboard) -> bool needs { std.sys.Fs } {
-    if c.path.is_empty() || c.values.lookup("save_config_on_exit") == .Some("false") { return true }
+    if (s.metrics.lookup("save_config_on_exit") ?? (c.values.lookup("save_config_on_exit") ?? "true")) == "false" { return true }
+    write_config(c,s)
+}
+
+fn write_config(c: Config, s: Dashboard) -> bool needs { std.sys.Fs } {
+    if c.path.is_empty() { return true }
     if !c.path.ends_with("/bps/bps.conf") || c.warnings.len() > 0 { return false }
     let next = config_changes(c,s)
     let text = config_text(next)

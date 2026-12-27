@@ -32,6 +32,8 @@ pub struct Dashboard {
     pub io_mode: bool = false, pub details: bool = false, pub menu: bool = false,
     pub options: bool = false, pub paused: bool = false, pub follow: bool = false,
     pub per_core: bool = false, pub mem_percent: bool = false,
+    option_tab: u64 = 0, option_editing: bool = false, option_cursor: u64 = 0,
+    option_rows: u64 = 10, option_changed: str = "",
     pub menu_index: u64 = 0, pub option_index: u64 = 0, pub preset: u64 = 0,
     pub iface: u64 = 0, pub gpu_index: u64 = 0, pub update_ms: u64 = 1000,
     pub rx_history: Vec<f64> = [], pub tx_history: Vec<f64> = [],
@@ -218,6 +220,7 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
     s.message = ""
     if s.prompt != "" { prompt_key(mut s,key); return false }
     if s.help { s.help = false; return false }
+    if s.option_editing { edit_option(mut s,key); return false }
     if s.vim_keys {
         match key {
             "h" => { return mapped_key(mut s,"left") },
