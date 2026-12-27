@@ -1,0 +1,40 @@
+panel	feature	source	anchors
+cpu	Total and per-core histories plus all Linux time fields	btop_shared.hpp	core_percent|"total"|"user"|"nice"|"system"|"idle"|"iowait"|"irq"|"softirq"|"steal"|"guest"|"guest_nice"
+cpu	CPU identity, frequency and fallback	linux/btop_collect.cpp	cpuName|scaling_cur_freq|cpuinfo
+cpu	Load averages, container detection and active CPU set	linux/btop_collect.cpp	getloadavg|detect_container|cpuset.cpus.effective
+cpu	Single or paired upper and lower graphs, inversion, uptime	btop_draw.cpp	cpu_single_graph|cpu_graph_upper|cpu_graph_lower|cpu_invert_lower|show_uptime
+cpu	Package and core sensor selection, mapping and critical limits	linux/btop_collect.cpp	/sys/class/hwmon|coretemp.0|/sys/class/thermal|cpu_sensor|core_mapping|temp_max
+cpu	Temperature units and optional per-core readings	btop_draw.cpp	celsius_to|temp_scale|show_coretemp
+cpu	Package watts from RAPL energy	linux/btop_collect.cpp	intel-rapl:0/energy_uj|usage_watts
+cpu	Battery or UPS capacity and power sources	linux/btop_collect.cpp	/sys/class/power_supply|selected_battery|"UPS"|energy_now|charge_now|capacity|power_now|current_now|voltage_now
+cpu	Charge percentage, status, remaining time and watts	btop_draw.cpp	show_battery_watts|old_percent|old_status|old_seconds
+gpu	Optional NVIDIA NVML, AMD ROCm or sysfs, Intel	linux/btop_collect.cpp	GPU_SUPPORT|shown_gpus|Nvml::init|Rsmi::init|Asysfs::init|Intel::init
+gpu	Per-device panels and CPU panel integration	btop_draw.cpp	shown_panels|show_gpu_info|gpu_mirror_graph|gpu_meter_vec
+gpu	Per-device utilization, VRAM and power histories	btop_shared.hpp	gpu-totals|gpu-vram-totals|gpu-pwr-totals
+gpu	Average load and aggregate VRAM and power percentages	linux/btop_collect.cpp	gpu-average|gpu-vram-total"|gpu-pwr-total"
+gpu	Supported metrics, clocks, memory use and memory activity	btop_shared.hpp	gpu_info_supported|gpu_clock_speed|mem_clock_speed|mem_used|mem_total|mem_utilization_percent
+gpu	Temperature, power limit, draw and performance state	btop_shared.hpp	temp_max|pwr_max_usage|pwr_usage|pwr_state
+gpu	PCIe traffic and video engines	btop_shared.hpp	pcie_tx|pcie_rx|encoder_utilization|decoder_utilization
+memory	Total, free, cached, available and used bytes with fallback	linux/btop_collect.cpp	totalMem|MemAvailable:|not got_avail|mem.stats.at("cached")|mem.stats.at("free")|mem.stats.at("used")
+memory	Swap capacity, used and free	linux/btop_collect.cpp	SwapTotal:|SwapFree:|swap_used
+memory	Percent histories, meters, graphs and swap as disk	btop_draw.cpp	mem.percent|mem_meter|mem_graphs|show_swap|swap_disk
+disk	Mount filtering, physical filesystems and fstab selection	linux/btop_collect.cpp	disks_filter|only_physical|use_fstab|/etc/mtab|/proc/self/mounts|/proc/filesystems
+disk	Capacity, used and free percentages with reserved blocks	linux/btop_collect.cpp	statvfs(|f_blocks|f_bfree|f_bavail|used_percent|free_percent
+disk	Block and partition read, write and activity	linux/btop_collect.cpp	/sys/block/{}/stat|/sys/block/{}/{}/stat|io_read|io_write|io_activity
+disk	Activity meter and separate or combined throughput graphs	btop_draw.cpp	show_io_stat|io_mode|io_graph_combined|io_graph_speeds
+zfs	ARC cache and available memory above minimum	linux/btop_collect.cpp	zfs_arc_cached|spl/kstat/zfs/arcstats|arc_size - arc_min_size
+zfs	Dataset statistics or hidden datasets and pool totals	linux/btop_collect.cpp	zfs_hide_datasets|get_zfs_stat_file|zfs_collect_pool_total_stats
+network	Interface selection, connection, IPv4, IPv6 and MAC fallback	linux/btop_collect.cpp	net_iface|connected|ipv4|ipv6|/sys/class/net/|/address
+network	Receive and transmit rates, peaks, offsets, rollover and totals	linux/btop_collect.cpp	rx_bytes|tx_bytes|saved_stat.speed|saved_stat.top|saved_stat.offset|saved_stat.rollover|saved_stat.total
+network	Auto, synced or fixed scales, graph order and bit rates	btop_draw.cpp	net_auto|net_sync|net_download|net_upload|swap_upload_download|speed_bits
+process	PID, parent, command, owner, threads, nice, CPU, memory and state	btop_shared.hpp	pid{}|ppid{}|short_cmd|user{}|threads{}|p_nice|cpu_p|cpu_c|mem{}|char state
+process	Names, arguments, UID lookup and RSS fallback	linux/btop_collect.cpp	"comm"|"cmdline"|/etc/passwd|"statm"
+process	Sort keys including direct and lazy CPU	btop_shared.cpp	"pid"|"name"|"command"|"threads"|"user"|"memory"|"cpu direct"|"cpu lazy"
+process	Reverse sort, kernel filtering, per-core CPU and paused dead entries	linux/btop_collect.cpp	proc_reversed|proc_filter_kernel|proc_per_core|pause_proc_list|keep_dead_proc_usage
+process	Case-insensitive text or extended regex on PID, name, command and user	btop_shared.cpp	s_contains_ic|filter.starts_with("!")|std::regex::extended|proc.pid|proc.name|proc.cmd|proc.user
+process	Tree ordering, collapse and child aggregation	btop_shared.cpp	tree_sort|collapsed|proc_aggregate
+process	Follow, memory units, mini graphs, colors and gradient	btop_draw.cpp	follow_process|proc_mem_bytes|proc_cpu_graphs|proc_colors|proc_gradient
+process	Change nice value	btop_shared.cpp	setpriority(PRIO_PROCESS
+detail	Elapsed time, parent name and state including dead processes	linux/btop_collect.cpp	detailed.elapsed|detailed.parent|detailed.status|death_time
+detail	CPU and memory histories with optional smaps RSS	linux/btop_collect.cpp	detailed.cpu_percent|detailed.mem_bytes|proc_info_smaps|detailed.entry.mem
+detail	Read and write byte totals	linux/btop_collect.cpp	"read_bytes"|"write_bytes"|detailed.io_read|detailed.io_write

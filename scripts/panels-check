@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+src=${1:?provide the pinned btop checkout}
+test "$(git -C "$src" rev-parse HEAD)" = cf1da5900b1e9eaa1c20fd7148dd812b43340b8a
+awk -F '\t' '
+FNR == NR {
+    if (NR == 1) { if ($0 != "panel\tfeature\tsource\tanchors") exit 1; next }
+    if (NF != 4 || !$2 || !$4 || seen[$1,$2]++) exit 1
+    panel[$1]++
+    rows++
+    file[NR] = $3
+    anchors[NR] = $4
+    next
+}
+{ source[FILENAME] = source[FILENAME] $0 "\n" }
+END {
+    if (rows != 39) { print "Expected 39 panel features" > "/dev/stderr"; exit 1 }
+    split("cpu gpu memory disk zfs network process detail", required, " ")
+    for (i in required) if (!panel[required[i]]) exit 1
+    for (row in file) {
+        n = split(anchors[row], terms, /[|]/)
+        for (i = 1; i <= n; i++)
+            if (!terms[i] || !index(source[root "/" file[row]], terms[i])) {
+                print file[row] ": missing " terms[i] " for fixture line " row > "/dev/stderr"
+                exit 1
+            }
+    }
+}' root="$src/src" "$(dirname "$0")/../fixtures/panels/linux.tsv" \
+    "$src/src/linux/btop_collect.cpp" "$src/src/btop_shared.hpp" \
+    "$src/src/btop_shared.cpp" "$src/src/btop_draw.cpp"
