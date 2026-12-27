@@ -1,0 +1,9 @@
+namespace bps
+
+test "version accepts both btop spellings and no extra arguments" {
+    assert wants_version(["--version"])
+    assert wants_version(["-v"])
+    assert !wants_version([])
+    assert !wants_version(["--version", "extra"])
+    assert !wants_version(["unknown"])
+}

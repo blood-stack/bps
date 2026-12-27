@@ -1,0 +1,17 @@
+namespace bps
+
+fn wants_version(args: Vec<str>) -> bool {
+    args.len() == 1 && (args[0] == "--version" || args[0] == "-v")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+        if wants_version(std.os.args()) {
+            let text = std.bytes.of_str("bps 0.1.0\n")
+            if std.sys.Stdio.write_out_or_broken_pipe(text.view_of()) ?? false { return 0u8 }
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("Usage: bps --version")
+        2u8
+    }
+}

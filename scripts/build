@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+if [ -z "${BLOOD_CC:-}" ] && command -v clang-19 >/dev/null; then
+    export BLOOD_CC=clang-19
+fi
+mkdir -p build
+exec blood build bps.main --release -o build/bps
