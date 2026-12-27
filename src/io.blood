@@ -1,0 +1,53 @@
+namespace bps
+
+/// Network reads are received bytes and writes are transmitted bytes.
+pub struct IoSample { pub name: str, pub read_bytes: u64, pub write_bytes: u64 }
+@derive(Copy) pub struct IoRates { pub read_per_sec: f64, pub write_per_sec: f64 }
+
+pub fn parse_network(text: str) -> Vec<IoSample> {
+    let samples: Vec<IoSample> = []
+    let lines = std.text.lines_views(text)
+    for i in 0..lines.len() {
+        let .Some(pair) = (try std.text.rsplit_once(lines[i], ":")).ok() else { continue }
+        let name = std.text.trim(pair.before)
+        let fields = std.text.words_views(pair.after)
+        if fields.len() < 16 || std.text.words_views(name).len() != 1 { continue }
+        let .Some(rx) = (try std.num.parse_u64(fields[0])).ok() else { continue }
+        let .Some(tx) = (try std.num.parse_u64(fields[8])).ok() else { continue }
+        samples.push(IoSample { name: move name, read_bytes: rx, write_bytes: tx })
+    }
+    samples
+}
+
+pub fn parse_disks(text: str) -> Vec<IoSample> {
+    let samples: Vec<IoSample> = []
+    let lines = std.text.lines_views(text)
+    for i in 0..lines.len() {
+        let fields = std.text.words_views(lines[i])
+        if fields.len() < 14 { continue }
+        if (try std.num.parse_u64(fields[0])).ok().is_none() || (try std.num.parse_u64(fields[1])).ok().is_none() { continue }
+        let .Some(rd) = (try std.num.parse_u64(fields[5])).ok() else { continue }
+        let .Some(wr) = (try std.num.parse_u64(fields[9])).ok() else { continue }
+        // Linux diskstats reports 512-byte sectors regardless of the device block size.
+        if rd > std.u64.MAX / 512 || wr > std.u64.MAX / 512 { continue }
+        samples.push(IoSample { name: fields[2].to_owned(), read_bytes: rd * 512, write_bytes: wr * 512 })
+    }
+    samples
+}
+
+pub fn io_rates(before: IoSample, after: IoSample, seconds: f64) -> Option<IoRates> {
+    if seconds <= 0.0 || !seconds.is_finite() || before.name != after.name { return .None }
+    if after.read_bytes < before.read_bytes || after.write_bytes < before.write_bytes { return .None }
+    .Some(IoRates {
+        read_per_sec: (after.read_bytes - before.read_bytes).to_f64() / seconds,
+        write_per_sec: (after.write_bytes - before.write_bytes).to_f64() / seconds,
+    })
+}
+
+pub fn read_network() -> Vec<IoSample> needs { std.sys.Fs } {
+    parse_network(std.sys.Fs.read_text("/proc/net/dev") ?? "")
+}
+
+pub fn read_disks() -> Vec<IoSample> needs { std.sys.Fs } {
+    parse_disks(std.sys.Fs.read_text("/proc/diskstats") ?? "")
+}

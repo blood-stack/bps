@@ -1,0 +1,41 @@
+namespace bps
+
+test "network handles headers, compact colon, malformed counters and multiple interfaces" {
+    let net = parse_network("Inter-| Receive | Transmit\n  lo: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nbad: 0\nen0:100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\nbad: -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+    assert net.len() == 2
+    assert net[0].name == "lo" && net[0].read_bytes == 1 && net[0].write_bytes == 9
+    assert net[1].name == "en0" && net[1].read_bytes == 100 && net[1].write_bytes == 200
+}
+
+test "disk sectors use 512 bytes and skip invalid, truncated and overflowing rows" {
+    let disks = parse_disks("8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n8 1 sda1 0 0\n8 2 sda2 0 0 18446744073709551615 0 0 0 0 0 0 0 0\n8 3 sda3 0 0 x 0 0 0 0 0 0 0 0")
+    assert disks.len() == 1
+    assert disks[0].name == "sda" && disks[0].read_bytes == 1536 && disks[0].write_bytes == 3584
+}
+
+test "rates use elapsed seconds and reject changed devices, resets and invalid intervals" {
+    let a = IoSample { name: "lo", read_bytes: 50, write_bytes: 100 }
+    let b = IoSample { name: "lo", read_bytes: 60, write_bytes: 120 }
+    let c = IoSample { name: "eth0", read_bytes: 60, write_bytes: 120 }
+    match io_rates(a, b, 0.5) {
+        .Some(r) => { assert r.read_per_sec == 20.0 && r.write_per_sec == 40.0 },
+        .None => { assert false },
+    }
+    assert io_rates(a, c, 1.0).is_none()
+    assert io_rates(b, a, 1.0).is_none()
+    assert io_rates(a, b, 0.0).is_none()
+    assert io_rates(a, b, std.f64.INFINITY).is_none()
+}
+
+test "live Linux counters read through filesystem capability" {
+    provide { std.sys.SystemFs } {
+        assert read_network().len() > 0
+        if std.sys.Fs.read_text("/proc/diskstats")?.len > 0 { assert read_disks().len() > 0 }
+    }
+}
+
+test "malformed interface names and invalid disk identifiers are skipped" {
+    assert parse_network("two words: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0").len() == 0
+    assert parse_disks("x 0 sda 1 2 3 4 5 6 7 8 9 10 11").len() == 0
+    assert parse_disks("8 x sda 1 2 3 4 5 6 7 8 9 10 11").len() == 0
+}
