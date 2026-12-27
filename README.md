@@ -1,12 +1,13 @@
 # bps
 
-bps is a Linux system monitor in development. The bootstrap release reports
-its version. The [implementation plan](plans/bps.md) tracks dashboard and
-process-management features.
+bps is a Linux system monitor in development. Run `build/bps` in a terminal.
+Use Enter to expand a group, / to filter, e for the tree, ? for help and q to
+quit. Confirm actions with y. The [parity matrix](docs/parity.md) tracks gaps.
 
 ## Build and verify
 
-Use Blood 0.0.25 on Linux. From the repository root, run the full check.
+Use Blood 0.0.25 on Linux. Run `blood pkg fetch` for the locked terminal packages.
+From the repository root, run the full check.
 
 ```sh
 scripts/check
@@ -15,6 +16,8 @@ scripts/check
 This type-checks, lints and tests the workspace, builds `build/bps`, checks
 that `--version` prints `bps 0.1.0` and verifies installation in a temporary
 home directory.
+
+Run `tests/terminal` with tmux to exercise filtering, resize and restoration.
 
 ## Install
 
