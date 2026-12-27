@@ -32,7 +32,7 @@ test "live NVIDIA devices match the driver name query when available" {
         std.sys.arg(mut cmd, "--query-gpu=name")
         std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
         std.sys.timeout(mut cmd, 1_000_000_000)
-        let rows = read_nvidia()
+        let rows = read_nvidia_with_pcie(true)
         if (try std.sys.Process.run(cmd)).ok() is .Some(output) {
             let names = output.stdout.trim().lines()
             assert rows.len() == names.len()
@@ -41,4 +41,44 @@ test "live NVIDIA devices match the driver name query when available" {
             assert rows.len() == 0
         }
     }
+}
+
+priv fn gpu_data() -> Vec<GpuSample> {
+    parse_nvidia("A,10,3,4,40,20,100,200,5,37,60,90,100,P2,3\nB,30,1,12,45,30,300,400,7,101,-1,N/A,150,[N/A],0")
+}
+
+test "NVIDIA extended counters preserve missing values and join PCIe by device index" {
+    let rows = gpu_data()
+    assert rows.len() == 2
+    assert rows[0].memory_usage == .Some(37.0) && rows[0].encoder == .Some(60.0)
+    assert rows[0].decoder == .Some(90.0) && rows[0].power_limit == .Some(100.0)
+    assert rows[0].pstate == "P2" && rows[1].pstate == ""
+    assert rows[1].memory_usage.is_none() && rows[1].encoder.is_none() && rows[1].decoder.is_none()
+    assert rows[0].pcie_rx.is_none()
+    nvidia_pcie(mut rows,"# gpu rxpci txpci\n# Idx MB/s MB/s\n0 3 -\n2 99 88\n3 15 0\nmalformed")
+    assert rows[0].pcie_rx == .Some(15.0) && rows[0].pcie_tx == .Some(0.0)
+    assert rows[1].pcie_rx == .Some(3.0) && rows[1].pcie_tx.is_none()
+    let s = Dashboard { classic: true, show_gpu: true }
+    dashboard_update(mut s,Snapshot { gpus: move rows })
+    let text = ""
+    for line in classic(s,150,40) { text.push(line) }
+    for label in ["P2","20 / 100 W","Mem 37%","Enc 60%","Dec 90%","PCIe","15 MB/s"] { assert text.contains(label) }
+}
+
+test "GPU graph sources separate individual boards and weight combined capacity" {
+    let s = Dashboard {}
+    apply_config(parse_config("cpu_graph_upper=gpu-vram-totals\ncpu_graph_lower=gpu-pwr-totals"),mut s)
+    dashboard_update(mut s,Snapshot { gpus: gpu_data() })
+    assert s.upper_gpus[0][0] == 75.0 && s.upper_gpus[1][0] < 9.0
+    assert s.lower_gpus[0][0] == 20.0 && s.lower_gpus[1][0] == 20.0
+    apply_config(parse_config("cpu_graph_upper=gpu-vram-total\ncpu_graph_lower=gpu-pwr-total"),mut s)
+    dashboard_update(mut s,Snapshot { gpus: gpu_data() })
+    assert s.upper_history[s.upper_history.len()-1] == 25.0 && s.lower_history[s.lower_history.len()-1] == 20.0
+    assert s.upper_gpus.is_empty()
+    apply_config(parse_config("cpu_graph_upper=gpu-average\ncpu_graph_lower=gpu-totals"),mut s)
+    dashboard_update(mut s,Snapshot { gpus: gpu_data() })
+    assert s.upper_history[s.upper_history.len()-1] == 20.0
+    assert s.lower_gpus[0][0] == 10.0 && s.lower_gpus[1][0] == 30.0
+    dashboard_update(mut s,Snapshot {})
+    assert s.upper_history[s.upper_history.len()-1] < 0.0 && s.lower_gpus.is_empty()
 }

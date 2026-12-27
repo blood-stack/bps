@@ -20,6 +20,7 @@ pub struct Dashboard {
     detail_source: DetailQuery = DetailQuery {},
     detail_cpu: Vec<f64> = [], detail_rss: Vec<f64> = [],
     pub vim_keys: bool = false, pub theme_name: str = "Default", pub themes: Vec<str> = [],
+    pub upper_gpus: Vec<Vec<f64>> = [], pub lower_gpus: Vec<Vec<f64>> = [],
     pub upper_history: Vec<f64> = [], pub lower_history: Vec<f64> = [],
     pub metrics: Map<str,str> = Map.new(), pub ram_history: Vec<f64> = [], pub swap_history: Vec<f64> = [],
     pub presets: str = DEFAULT_PRESETS, pub disable_presets: str = "Off",

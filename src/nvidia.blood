@@ -11,31 +11,81 @@ priv fn nvidia_bytes(text: str) -> Option<u64> {
     .Some(mib * 1048576)
 }
 
+priv fn nvidia_percent(text: str) -> Option<f64> {
+    let .Some(n) = nvidia_value(text) else { return .None }
+    if n <= 100.0 { .Some(n) } else { .None }
+}
+
 fn parse_nvidia(text: str) -> Vec<GpuSample> {
     let rows: Vec<GpuSample> = []
     for line in text.lines() {
         let fields = line.split(",")
-        if fields.len() != 9 || fields[0].trim().is_empty() { continue }
-        let usage = nvidia_value(fields[1])
-        if usage is .Some(n) && n > 100.0 { usage = .None }
-        rows.push(GpuSample {
+        if (fields.len() != 9 && fields.len() != 15) || fields[0].trim().is_empty() { continue }
+        let usage = nvidia_percent(fields[1])
+        let gpu = GpuSample {
             name: fields[0].trim(), usage, used: nvidia_bytes(fields[2]), total: nvidia_bytes(fields[3]),
             temp: nvidia_value(fields[4]), power: nvidia_value(fields[5]),
             core_mhz: nvidia_value(fields[6]), memory_mhz: nvidia_value(fields[7]), fan: nvidia_value(fields[8])
-        })
+        }
+        if fields.len() == 15 {
+            gpu.memory_usage = nvidia_percent(fields[9])
+            gpu.encoder = nvidia_percent(fields[10])
+            gpu.decoder = nvidia_percent(fields[11])
+            gpu.power_limit = nvidia_value(fields[12])
+            let state = fields[13].trim()
+            if state.starts_with("P") && state.len() > 1 && state.len() <= 3 {
+                if (try std.num.parse_u64(state[1..state.len()])).ok() is .Some(n) && n <= 15 { gpu.pstate = "P$n" }
+            }
+            gpu.device_index = (try std.num.parse_u64(fields[14].trim())).ok()
+        }
+        rows.push(move gpu)
     }
     rows
 }
 
-fn query_nvidia(program: str) -> Vec<GpuSample> needs { std.sys.Process } {
+fn nvidia_pcie(mut rows: Vec<GpuSample>, text: str) {
+    for line in text.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() != 3 { continue }
+        let .Some(index) = (try std.num.parse_u64(fields[0])).ok() else { continue }
+        for i in 0..rows.len() {
+            if rows[i].device_index != .Some(index) { continue }
+            rows[i].pcie_rx = nvidia_value(fields[1])
+            rows[i].pcie_tx = nvidia_value(fields[2])
+            break
+        }
+    }
+}
+
+priv fn nvidia_query(program: str, extended: bool) -> Vec<GpuSample> needs { std.sys.Process } {
     let cmd = std.sys.command(program)
-    std.sys.arg(mut cmd, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory,fan.speed")
+    let fields = "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory,fan.speed"
+    if extended { fields.push(",utilization.memory,utilization.encoder,utilization.decoder,power.limit,pstate,index") }
+    std.sys.arg(mut cmd, fields)
     std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
-    std.sys.timeout(mut cmd, 1_000_000_000)
+    std.sys.timeout(mut cmd, 400_000_000)
     let .Some(output) = (try std.sys.Process.run(cmd)).ok() else { return [] }
     parse_nvidia(output.stdout)
 }
 
+fn query_nvidia(program: str) -> Vec<GpuSample> needs { std.sys.Process } {
+    let rows = nvidia_query(program,true)
+    // Older drivers can reject the entire query when one field is unknown.
+    if rows.is_empty() { return nvidia_query(program,false) }
+    rows
+}
+
+pub fn read_nvidia_with_pcie(enabled: bool) -> Vec<GpuSample> needs { std.sys.Process } {
+    let rows = query_nvidia("nvidia-smi")
+    if enabled && !rows.is_empty() && rows[0].device_index.is_some() {
+        let cmd = std.sys.command("nvidia-smi")
+        for arg in ["dmon","-s","t","-c","1"] { std.sys.arg(mut cmd,arg) }
+        std.sys.timeout(mut cmd,200_000_000)
+        if (try std.sys.Process.run(cmd)).ok() is .Some(output) { nvidia_pcie(mut rows,output.stdout) }
+    }
+    rows
+}
+
 pub fn read_nvidia() -> Vec<GpuSample> needs { std.sys.Process } {
-    query_nvidia("nvidia-smi")
+    read_nvidia_with_pcie(false)
 }

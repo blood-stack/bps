@@ -96,17 +96,63 @@ fn inline_gpu(s: Dashboard, snap: Snapshot) -> bool {
     snap.gpus.len() > 0 && (mode == "On" || (mode == "Auto" && !s.show_gpu))
 }
 
+// Aggregate VRAM and power use total capacity, not the mean of percentages.
+priv fn gpu_ratio(gpus: Vec<GpuSample>, source: str) -> f64 {
+    let used: f64 = 0.0
+    let total: f64 = 0.0
+    for gpu in gpus {
+        match source {
+            "gpu-average" | "gpu-totals" => {
+                let .Some(value) = gpu.usage else { return -1.0 }
+                used += value
+                total = total + 100.0
+            },
+            "gpu-vram-total" | "gpu-vram-totals" => {
+                let .Some(value) = gpu.used else { return -1.0 }
+                let .Some(limit) = gpu.total else { return -1.0 }
+                if limit == 0 { return -1.0 }
+                used += value.to_f64()
+                total += limit.to_f64()
+            },
+            "gpu-pwr-total" | "gpu-pwr-totals" => {
+                let .Some(value) = gpu.power else { return -1.0 }
+                let .Some(limit) = gpu.power_limit else { return -1.0 }
+                if limit <= 0.0 { return -1.0 }
+                used += value
+                total += limit
+            },
+            _ => { return -1.0 },
+        }
+    }
+    if total == 0.0 { -1.0 } else { std.num.min(100.0,used * 100.0 / total) }
+}
+
+priv fn gpu_tick(mut histories: Vec<Vec<f64>>, gpus: Vec<GpuSample>, source: str) {
+    if source != "gpu-totals" && source != "gpu-vram-totals" && source != "gpu-pwr-totals" { histories.clear(); return }
+    if histories.len() != gpus.len() { histories.clear() }
+    for i in 0..gpus.len() {
+        if i >= histories.len() { histories.push([]) }
+        histories[i].push(gpu_ratio([gpus[i].clone()],source))
+        if histories[i].len() > 120 { histories[i].drop_front(1) }
+    }
+}
+
+priv fn gpu_row(symbol: str, histories: Vec<Vec<f64>>, history: Vec<f64>, width: u64, rows: u64, y: u64) -> str {
+    if histories.is_empty() { return metric_row(symbol,history,width,rows,y) }
+    let text = ""
+    let count = std.num.min(histories.len(),(width+1)/2)
+    let space = width + 1 - count
+    for i in 0..count {
+        if i > 0 { text.push("│") }
+        let part = space * (i+1) / count - space * i / count
+        text.push(metric_row(symbol,histories[i],part,rows,y))
+    }
+    text
+}
+
 priv fn cpu_source(s: Dashboard, snap: Snapshot, source: str) -> f64 {
     if source == "total" || source == "Auto" { return snap.cpu ?? -1.0 }
-    if source == "gpu-totals" {
-        if snap.gpus.len() == 0 { return -1.0 }
-        let sum = 0.0
-        for g in snap.gpus {
-            let .Some(v) = g.usage else { return -1.0 }
-            sum += v
-        }
-        return sum / snap.gpus.len().to_f64()
-    }
+    if source.starts_with("gpu-") { return gpu_ratio(snap.gpus,source) }
     if s.snap.cpu_cores.len() == 0 || snap.cpu_cores.len() == 0 { return -1.0 }
     let a = s.snap.cpu_cores[0]
     let b = snap.cpu_cores[0]
@@ -126,6 +172,8 @@ fn cpu_tick(mut s: Dashboard, snap: Snapshot) {
     let upper = s.metrics.lookup("cpu_graph_upper") ?? "Auto"
     let lower = s.metrics.lookup("cpu_graph_lower") ?? "Auto"
     if lower == "Auto" { lower = if inline_gpu(s,snap) { "gpu-totals" } else { upper.clone() } }
+    gpu_tick(mut s.upper_gpus,snap.gpus,upper)
+    gpu_tick(mut s.lower_gpus,snap.gpus,lower)
     let top = cpu_source(s,snap,upper)
     let bottom = if lower == upper { top } else { cpu_source(s,snap,lower) }
     s.upper_history.push(top)
@@ -137,7 +185,7 @@ fn cpu_graph_row(s: Dashboard, width: u64, rows: u64, y: u64) -> str {
     let symbol = metric_symbol(s,"cpu")
     if s.upper_history.is_empty() { return metric_row(symbol,s.cpu_history,width,rows,y) }
     let top = if s.metrics.lookup("cpu_single_graph") == .Some("true") { rows } else { (rows+1)/2 }
-    if y < top { return metric_row(symbol,s.upper_history,width,top,y) }
+    if y < top { return gpu_row(symbol,s.upper_gpus,s.upper_history,width,top,y) }
     let row = if s.metrics.lookup("cpu_invert_lower") == .Some("false") { y-top } else { rows-1-y }
-    metric_row(symbol,s.lower_history,width,rows-top,row)
+    gpu_row(symbol,s.lower_gpus,s.lower_history,width,rows-top,row)
 }

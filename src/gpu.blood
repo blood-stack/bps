@@ -4,5 +4,9 @@ namespace bps
 pub struct GpuSample {
     pub name: str, pub usage: Option<f64>, pub used: Option<u64>, pub total: Option<u64>,
     pub temp: Option<f64>, pub power: Option<f64>, pub core_mhz: Option<f64>,
-    pub memory_mhz: Option<f64>, pub fan: Option<f64>
+    pub memory_mhz: Option<f64>, pub fan: Option<f64>,
+    pub memory_usage: Option<f64> = .None, pub encoder: Option<f64> = .None, pub decoder: Option<f64> = .None,
+    pub power_limit: Option<f64> = .None, pub pstate: str = "",
+    // nvidia-smi dmon reports PCIe rates in MB/s, indexed by physical device.
+    pub device_index: Option<u64> = .None, pub pcie_rx: Option<f64> = .None, pub pcie_tx: Option<f64> = .None
 }

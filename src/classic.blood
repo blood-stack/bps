@@ -119,6 +119,7 @@ priv fn gpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
     let memory = " VRAM —"
     let sensors = " Temperature —"
     let clocks = " Core —  Memory —"
+    let extras: Vec<str> = []
     if s.gpu_index < s.snap.gpus.len() {
         let gpu = s.snap.gpus[s.gpu_index]
         title.push(" · ${metric_name(s,"custom_gpu_name${s.gpu_index}",gpu.name)}")
@@ -126,21 +127,39 @@ priv fn gpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         if gpu.used is .Some(used) && gpu.total is .Some(total) { memory = " VRAM ${metric_size(s,used)} / ${metric_size(s,total)}" }
         if s.metrics.lookup("check_temp") == .Some("false") { sensors = "" }
         else if gpu.temp is .Some(t) { sensors = " ${metric_temp(s,t)}" }
-        if gpu.power is .Some(p) { sensors.push("  ${dash_decimal(p)} W") }
+        if gpu.power is .Some(p) {
+            sensors.push("  ${dash_decimal(p)}")
+            if gpu.power_limit is .Some(limit) { sensors.push(" / ${dash_decimal(limit)}") }
+            sensors.push(" W")
+        }
+        if !gpu.pstate.is_empty() { sensors.push(" ${gpu.pstate}") }
+        let activity = ""
+        if gpu.memory_usage is .Some(n) { activity.push(" Mem ${dash_percent(n)}") }
+        if gpu.encoder is .Some(n) { activity.push("  Enc ${dash_percent(n)}") }
+        if gpu.decoder is .Some(n) { activity.push("  Dec ${dash_percent(n)}") }
+        if !activity.is_empty() { extras.push(move activity) }
+        if gpu.pcie_rx.is_some() || gpu.pcie_tx.is_some() {
+            let rx = if gpu.pcie_rx is .Some(n) { "${dash_decimal(n)} MB/s" } else { "—" }
+            let tx = if gpu.pcie_tx is .Some(n) { "${dash_decimal(n)} MB/s" } else { "—" }
+            extras.push(" PCIe RX $rx  TX $tx")
+        }
         if gpu.fan is .Some(f) { sensors.push("  Fan ${dash_percent(f)}") }
         clocks = " Core —"
         if gpu.core_mhz is .Some(c) { clocks = " Core ${dash_decimal(c)} MHz" }
         if gpu.memory_mhz is .Some(m) { clocks.push("  Memory ${dash_decimal(m)} MHz") }
     }
     let lines: Vec<str> = [dash_title(title,w)]
-    for y in 0..h-5 {
+    let count = std.num.min(extras.len(),h-6)
+    let chart = h-5-count
+    for y in 0..chart {
         let label = if y == 0 { usage.clone() } else { "" }
-        let mirror = s.metrics.lookup("gpu_mirror_graph") == .Some("true") && h > 6
-        let rows = if mirror { (h-4)/2 } else { h-5 }
-        let row = if mirror { std.num.min(y,h-6-y) } else { y }
+        let mirror = s.metrics.lookup("gpu_mirror_graph") == .Some("true") && chart > 1
+        let rows = if mirror { (chart+1)/2 } else { chart }
+        let row = if mirror { std.num.min(y,chart-1-y) } else { y }
         let graph = metric_row(metric_symbol(s,"gpu"),s.gpu_history,w.saturating_sub(12),rows,row)
         lines.push(dash_box(" ${dash_fit(label,7)} $graph",w))
     }
+    for i in 0..count { lines.push(dash_box(extras[i],w)) }
     lines.push(dash_box(memory,w))
     lines.push(dash_box(sensors,w))
     lines.push(dash_box(clocks,w))
