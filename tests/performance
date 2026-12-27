@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+reference=$(realpath "${1:-.ref/btop/bin/btop}")
+monitor=$(realpath "${2:-build/bps}")
+[[ -x $monitor && -x $reference ]] || { echo 'Build bps and supply the btop release binary' >&2; exit 1; }
+hz=$(getconf CLK_TCK)
+tmp=$(mktemp -d)
+session() { tmux -f /dev/null -S "$tmp/socket" "$@"; }
+cleanup() {
+    session kill-server 2>/dev/null || true
+    find "$tmp" -depth -delete
+}
+trap cleanup EXIT
+
+wait_frame() {
+    local stop=$((SECONDS + 5))
+    while (( SECONDS < stop )); do
+        if [[ $(session capture-pane -p) =~ $1 ]]; then return 0; fi
+        sleep 0.005
+    done
+    echo "Timed out waiting for $1" >&2
+    exit 1
+}
+
+ticks() { awk '{print $14+$15+$16+$17}' "/proc/$1/stat"; }
+
+measure() {
+    local name=$1 program=$2 ready=$3 filter=$4 pid start end first last rss latency idle_start idle_end key_start
+    local home="$tmp/$name"
+    mkdir "$home"
+    # shellcheck disable=SC2016
+    session new-session -d -x 120 -y 36 env HOME="$home" XDG_CONFIG_HOME="$home" \
+        sh -c 'date +%s%N > "$HOME/start"; exec "$1" -u 1000' sh "$program"
+    wait_frame "$ready"
+    end=$(date +%s%N)
+    start=$(<"$home/start")
+    pid=$(session display-message -p '#{pane_pid}')
+    [[ $(readlink "/proc/$pid/exe") == "$program" ]]
+    sleep 2
+    first=$(ticks "$pid")
+    idle_start=$(date +%s%N)
+    sleep 5
+    last=$(ticks "$pid")
+    idle_end=$(date +%s%N)
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status")
+    [[ $rss -gt 0 && $last -ge $first ]]
+    key_start=$(date +%s%N)
+    session send-keys /
+    wait_frame "$filter"
+    latency=$(( $(date +%s%N) - key_start ))
+    awk -v name="$name" -v boot="$((end-start))" -v ticks="$((last-first))" -v hz="$hz" \
+        -v ns="$((idle_end-idle_start))" -v rss="$rss" -v key="$latency" \
+        'BEGIN {printf "%s\t%.1f\t%.2f\t%d\t%.1f\n",name,boot/1e6,ticks*1e11/(hz*ns),rss,key/1e6}'
+    session send-keys Escape
+    sleep 0.2
+    session send-keys q
+    for _ in {1..100}; do
+        if ! session has-session 2>/dev/null; then return 0; fi
+        sleep 0.05
+    done
+    echo "$name did not exit" >&2
+    exit 1
+}
+
+printf 'program\tstartup_ms\tidle_cpu_pct\trss_KiB\tfilter_ms\n'
+measure bps "$monitor" '│❯' 'Enter Apply'
+measure btop "$reference" '││[[:space:]]+[0-9]+ [[:alnum:]]' '↵'
