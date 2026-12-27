@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+src=$(realpath "${1:?pass the pinned btop checkout}/src")
+cd "$(dirname "$0")/../fixtures/controls"
+
+# Compare complete parser branches, help bindings and menu IDs in source order.
+grep -oE 'arg == "[^"]+"' "$src/btop_cli.cpp" | cut -d '"' -f2 |
+    diff -u <(cut -f1 cli.tsv) -
+awk -F'"' '/help_text = / { active=1; next } active && /};/ { exit }
+    active && $2 != "" { print $2 }' "$src/btop_menu.cpp" |
+    diff -u <(cut -f1 keys.tsv) -
+sed -n '/enum Menus {/,/};/ { /enum Menus {/d; /};/d; s/[[:space:],]//g; p; }' "$src/btop_menu.hpp" |
+    diff -u <(cut -f1 menus.tsv) -
+sed -n 's/.*Input::mouse_mappings\[\(.*\)\] = .*/\1/p' "$src/btop_draw.cpp" |
+    LC_ALL=C sort -u | diff -u mouse-buttons.txt -
+
+# Additional controls absent from the help screen have source anchors.
+awk -F "\t" 'NF != 3 || !$1 || !$2 || !$3 { exit 1 } END { if (NR != 48) exit 1 }' extra.tsv
+while IFS=$'\t' read -r file anchor action; do
+    if [[ -z "$action" ]] || ! grep -Fq -- "$anchor" "$src/btop_$file.cpp"; then
+        echo "Missing control in $file: $anchor" >&2
+        exit 1
+    fi
+done < extra.tsv
+
+# Legacy spellings from btop 1.3.0 --help, removed in 1.4.8.
+diff -u legacy.tsv <(printf '%s\t%s\n' -lc -l --tty_on --tty +t --no-tty --tty_off --no-tty --utf-force --force-utf)

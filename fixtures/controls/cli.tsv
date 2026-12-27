@@ -1,0 +1,23 @@
+--default-config	print defaults
+-h	help
+--help	help
+-v	version
+-V	version
+--version	version and build info
+-d	debug
+--debug	debug
+--force-utf	bypass locale check
+-l	256 colors
+--low-color	256 colors
+-t	force tty on once
+--tty	force tty on once
+--no-tty	force tty off once
+-c	config file
+--config	config file
+-f	process filter
+--filter	process filter
+-p	preset clamped to 0–9
+--preset	preset clamped to 0–9
+--themes-dir	existing themes directory
+-u	update interval in ms, minimum 100
+--update	update interval in ms, minimum 100

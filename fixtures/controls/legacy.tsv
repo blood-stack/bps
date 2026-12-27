@@ -1,0 +1,5 @@
+-lc	-l
+--tty_on	--tty
++t	--no-tty
+--tty_off	--no-tty
+--utf-force	--force-utf

@@ -1,0 +1,43 @@
+Mouse 1	activate button or select process
+Mouse scroll	scroll hovered list or text
+Esc, m	main menu
+p	next preset
+shift + p	previous preset
+1	toggle CPU
+2	toggle memory
+3	toggle network
+4	toggle processes
+5	toggle first GPU
+d	toggle disks
+F2, o	options
+F1, ?, h	help
+ctrl + z	suspend
+ctrl + r	reload config
+q, ctrl + c	quit
++, -	adjust interval by 100 ms
+Up, Down	select process
+Enter	toggle details
+Spacebar	toggle tree branch
+C	toggle children
+Pg Up, Pg Down	page through processes
+Home, End	first or last page
+Left, Right	change sort column
+b, n	previous or next network interface
+i	toggle disk I/O graphs
+z	toggle interface totals reset
+a	toggle network auto scaling
+y	toggle synchronized scaling
+f, /	filter processes with optional ! regex prefix
+F	follow selection
+u	pause process list
+delete	clear filter
+c	toggle per-core accounting
+r	reverse sort
+e	toggle tree
+E	collapse or expand all branches
+%	toggle memory units
+Selected +, -	expand or collapse branch
+Selected t	confirm SIGTERM
+Selected k	confirm SIGKILL
+Selected s	choose signal
+Selected N	change priority

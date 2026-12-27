@@ -1,0 +1,8 @@
+SizeError	terminal too small
+SignalChoose	select a signal
+SignalSend	confirm signal
+SignalReturn	signal result
+Options	edit settings
+Help	paged key reference
+Renice	edit process priority
+Main	Options, Help, Quit

@@ -1,0 +1,48 @@
+input	"gpu5", "cpu", "mem", "net", "proc", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4"	5–9 and 0 toggle GPUs 0–5 when available
+input	vim_keys ? "H" : "h"	Vim H for help
+input	vim_keys ? "K" : "k"	Vim K to kill
+input	vim_keys and is_in(key, "j", "k", "g", "G")	Vim down, up, first and last
+input	vim_keys and key == "h"	Vim previous sort column
+input	vim_keys and key == "l"	Vim next sort column
+input	key == "+" or key == "="	= also increases the update interval
+input	"space", "C", "="	= also expands a tree node
+input	key == "enter" or key == "down"	apply filter, Down also selects process
+input	key == "escape" or key == "mouse_click"	cancel filter
+draw	key == "home"	text input supports Home, End, arrows, Backspace, Delete and Space
+input	mouse_event = "mouse_click"	click outside process list clears selection
+input	process("space")	click selected tree marker to toggle
+input	process("enter")	click selected row for details
+input	Proc::selection("page_up")	scrollbar top pages up
+input	Proc::selection("page_down")	scrollbar bottom pages down
+input	Proc::selection("mousey"	click scroll track to jump
+input	key == "mouse_drag" and dragging_scroll	drag process scrollbar
+input	key == "mouse_release"	release scrollbar
+input	mouse_event = "mouse_scroll_up"	wheel up
+input	mouse_event = "mouse_scroll_down"	wheel down
+menu	"escape", "backspace", "q"	cancel dialog or click button2
+menu	str_to_upper(key) == "O"	OK via O or button1
+menu	str_to_upper(key) == "Y"	Yes via Y
+menu	str_to_upper(key) == "N"	No via N
+menu	"right", "tab"	dialog next choice
+menu	"left", "shift_tab"	dialog previous choice
+menu	"enter", "space"	activate choice
+menu	"escape", "q"	cancel signal or priority
+menu	isdigit(key.at(0)) and selected_signal	signal digits up to 64, Backspace to remove
+menu	key.starts_with("button_")	click signal or main menu item, repeat to activate
+menu	"up", "k") and selected_signal	signal grid uses arrows or hjkl, Enter or Space to confirm
+menu	"escape", "q", "m", "mouse_click"	close main menu
+menu	"down", "tab", "mouse_scroll_down", "j"	main menu next
+menu	"up", "shift_tab", "mouse_scroll_up", "k"	main menu previous
+menu	"general", "cpu", "gpu", "mem", "net", "proc"	options categories, GPU conditional
+menu	"6") or key.starts_with("select_cat_")	options tabs via digits, click, Tab or Shift-Tab
+menu	"enter", "e", "E"	edit option, Enter saves and Escape or click cancels
+menu	"escape", "q", "o", "backspace"	close options
+menu	"down", "mouse_scroll_down"	options rows via wheel, arrows, Vim j/k or click
+menu	pages > 1 and key == "page_down"	page options with Page Up or Page Down
+menu	"left", "right") or (vim_keys	change option via arrows, Vim h/l or click
+menu	"escape", "q", "h", "backspace", "space", "enter", "mouse_click"	close help
+menu	"down", "j", "page_down", "tab", "mouse_scroll_down"	next help page
+menu	"up", "k", "page_up", "shift_tab", "mouse_scroll_up"	previous help page
+menu	key.at(0) == '-' and nice_edit.empty()	priority accepts signed digits and Backspace
+menu	++selected_nice > 19	Up/k and Down/j adjust priority by one, wrapping -20 to 19
+menu	selected_nice -= 5	Left/h and Right/l adjust by five, Enter or Space applies
