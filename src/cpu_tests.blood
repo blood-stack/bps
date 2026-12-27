@@ -1,0 +1,35 @@
+namespace bps
+
+test "CPU usage excludes guest duplicates and counts iowait as idle" {
+    let before = parse_cpu("cpu  10 5 2 30 4 1 2 0 3 1\ncpu7 1 2 3 4\n")
+    let after = parse_cpu("cpu  14 6 4 37 7 2 3 1 5 2\ncpu7\t2 2 3 7\nintr 999")
+    assert after.len() == 2
+    assert after[0].name == "cpu"
+    assert after[1].name == "cpu7"
+    assert cpu_percent(before[0], after[0]) == .Some(50.0)
+    assert cpu_percent(before[1], after[1]) == .Some(25.0)
+}
+
+test "skip invalid CPU labels, truncated rows and invalid ticks" {
+    let rows = parse_cpu("cpux 1 2 3 4\ncpu 1 2 3\ncpu0 1 2 -1 3\ncpu1 1 2 3 18446744073709551616\ncpu2 0 0 0 0")
+    assert rows.len() == 1
+    assert rows[0].name == "cpu2"
+}
+
+test "unavailable intervals differ from zero percent busy" {
+    let rows = parse_cpu("cpu 10 0 0 3\ncpu 9 0 2 9\ncpu0 11 0 0 4\ncpu 10 0 0 4\ncpu 11 0 0 3\ncpu 10 0 0 4 0")
+    assert cpu_percent(rows[0], rows[0]) is .None
+    assert cpu_percent(rows[0], rows[1]) is .None
+    assert cpu_percent(rows[0], rows[2]) is .None
+    assert cpu_percent(rows[0], rows[3]) == .Some(0.0)
+    assert cpu_percent(rows[0], rows[4]) == .Some(100.0)
+    assert cpu_percent(rows[0], rows[5]) is .None
+}
+
+test "Linux proc stat contains aggregate and logical CPU rows" {
+    provide { std.sys.SystemFs } {
+        let rows = read_cpu()
+        assert rows.len() > 1
+        assert rows[0].name == "cpu"
+    }
+}

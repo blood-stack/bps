@@ -1,0 +1,47 @@
+namespace bps
+
+pub struct CpuSample { name: str, ticks: Vec<u64> }
+
+fn cpu_row(line: str) -> Option<CpuSample> {
+    let fields = line.split_whitespace()
+    if fields.len() < 5 || !fields[0].starts_with("cpu") { return .None }
+    let name = fields[0].clone()
+    if name != "cpu" {
+        let core: Option<u64> = try std.num.parse_u64(name[3..name.len()])
+        if name.starts_with("cpu+") || core is .None { return .None }
+    }
+    let ticks: Vec<u64> = Vec.new()
+    for i in 1..fields.len() {
+        let value: Option<u64> = try std.num.parse_u64(fields[i])
+        let .Some(tick) = value else { return .None }
+        // Linux already includes guest and guest_nice in user and nice.
+        if i <= 8 { ticks.push(tick) }
+    }
+    .Some(CpuSample { name, ticks })
+}
+
+pub fn parse_cpu(text: str) -> Vec<CpuSample> {
+    let rows: Vec<CpuSample> = Vec.new()
+    for line in text.lines() {
+        if line.starts_with("cpu") && cpu_row(line) is .Some(row) { rows.push(row) }
+    }
+    rows
+}
+
+pub fn cpu_percent(before: CpuSample, after: CpuSample) -> Option<f64> {
+    if before.name != after.name || before.ticks.len() != after.ticks.len() { return .None }
+    let busy = 0.0
+    let total = 0.0
+    for i in 0..after.ticks.len() {
+        if after.ticks[i] < before.ticks[i] { return .None }
+        let delta = (after.ticks[i] - before.ticks[i]).to_f64()
+        total = total + delta
+        if i != 3 && i != 4 { busy = busy + delta }
+    }
+    if total == 0.0 { return .None }
+    .Some(busy / total * 100.0)
+}
+
+pub fn read_cpu() -> Vec<CpuSample> needs { std.sys.Fs } {
+    parse_cpu(std.sys.Fs.read_text("/proc/stat") ?? "")
+}
