@@ -1,0 +1,198 @@
+namespace bps
+
+// Keep terminal control bytes and bidi controls out of every process and helper label.
+fn dash_fit(text: str, width: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    let left = width
+    while i < text.len() && left > 0 {
+        let cluster = text.cluster_at(i)
+        if cluster.width > left { break }
+        if cluster.width == 0 {
+            out.push("?")
+            left -= 1
+        } else {
+            out.push(text[i..cluster.end])
+            left -= cluster.width
+        }
+        i = cluster.end
+    }
+    out.push(std.text.repeat(" ", left))
+    out
+}
+
+fn dash_decimal(n: f64) -> str {
+    let tenths = (n * 10.0 + 0.5).to_u64()
+    if tenths % 10 == 0 { return "${tenths / 10}" }
+    "${tenths / 10}.${tenths % 10}"
+}
+
+fn dash_percent(n: f64) -> str {
+    if n < 0.0 || !n.is_finite() { return "—" }
+    "${dash_decimal(n)}%"
+}
+
+fn dash_size(bytes: u64) -> str {
+    let units: Vec<str> = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let v = bytes.to_f64()
+    let i: u64 = 0
+    while v >= 1024.0 && i + 1 < units.len() { v /= 1024.0; i += 1 }
+    "${dash_decimal(v)} ${units[i]}"
+}
+
+fn dash_graph(history: Vec<f64>, width: u64) -> str {
+    let bars: Vec<str> = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let graph = std.text.repeat(" ", width.saturating_sub(history.len()))
+    for i in history.len().saturating_sub(width)..history.len() {
+        let n = history[i]
+        if n < 0.0 || !n.is_finite() { graph.push(" ") }
+        else { graph.push(bars[if n >= 100.0 { 7 } else { (n * 0.08).to_u64() }]) }
+    }
+    graph
+}
+
+priv fn dash_right(text: str, width: u64) -> str {
+    let pad = std.text.repeat(" ", width.saturating_sub(text.str_width()))
+    dash_fit("$pad$text", width)
+}
+
+priv fn dash_title(title: str, width: u64) -> str {
+    let label = dash_fit("╭─ $title ", width.saturating_sub(1)).trim_end()
+    let rule = std.text.repeat("─", width.saturating_sub(label.str_width() + 2))
+    dash_fit("$label $rule╮", width)
+}
+
+priv fn dash_box(text: str, width: u64) -> str {
+    dash_fit("│${dash_fit(text, width.saturating_sub(2))}│", width)
+}
+
+priv fn dash_bottom(width: u64) -> str {
+    dash_fit("╰${std.text.repeat("─", width.saturating_sub(2))}╯", width)
+}
+
+priv fn dash_meter(percent: str, history: Vec<f64>, width: u64) -> str {
+    let chart = dash_graph(history, width.saturating_sub(12))
+    dash_box(" ${dash_fit(percent, 7)} $chart", width)
+}
+
+priv fn dash_memory(s: Dashboard, width: u64) -> str {
+    let network = "↓ —  ↑ —"
+    if s.snap.network is .Some(n) {
+        network = "↓ ${dash_size(n.read_per_sec.to_u64())}/s  ↑ ${dash_size(n.write_per_sec.to_u64())}/s"
+    }
+    let ram = " RAM —"
+    if s.snap.memory is .Some(m) && m.total > 0 {
+        let amount = "${dash_size(m.used)} / ${dash_size(m.total)}"
+        let bar = ""
+        if width >= amount.str_width() + network.str_width() + 23 {
+            let count = (m.used.to_f64() / m.total.to_f64() * 12.0).to_u64()
+            bar = "${std.text.repeat("█", count)}${std.text.repeat("░", 12u64.saturating_sub(count))} "
+        }
+        ram = " RAM $bar$amount"
+    }
+    let gap = std.text.repeat(" ", width.saturating_sub(ram.str_width() + network.str_width() + 1))
+    dash_fit("$ram$gap$network", width)
+}
+
+priv fn dash_task(row: TaskRow, selected: bool, width: u64) -> str {
+    let mark = if selected { "❯" } else { " " }
+    let arrow = if row.group && row.members.len() > 1 { if row.expanded { "▾" } else { "▸" } } else { " " }
+    let indent = std.text.repeat(" ", std.num.min(row.depth, width / 4) * 2)
+    let id = ""
+    let owner = ""
+    if row.members.len() > 0 {
+        owner = "${row.members[0].uid}"
+        id = if row.group && row.members.len() > 1 { "×${row.members.len()}" } else { "${row.members[0].pid}" }
+    }
+    dash_columns(DashColumns { label: "$mark$arrow $indent${row.name}", owner, id, cpu: dash_percent(row.cpu), rss: dash_size(row.rss) }, width)
+}
+
+priv struct DashColumns { label: str, owner: str, id: str, cpu: str, rss: str }
+
+priv fn dash_columns(c: DashColumns, width: u64) -> str {
+    let tail = ""
+    if width >= 50 { tail.push(dash_right(c.owner, 9)) }
+    if width >= 23 { tail.push(dash_right(c.id, 9)) }
+    if width >= 32 { tail.push(dash_right(c.cpu, 9)) }
+    if width >= 43 { tail.push(dash_right(c.rss, 12)) }
+    let left = dash_fit(c.label, width.saturating_sub(tail.str_width() + 3))
+    dash_box("$left$tail ", width)
+}
+
+fn dash_footer(s: Dashboard) -> str {
+    if s.pending is .Some(action) && action.targets.len() > 0 {
+        let op = match action.signal {
+            0 => "Nice ${action.priority}", 9 => "SIGKILL", 15 => "SIGTERM", _ => "Signal ${action.signal}",
+        }
+        let p = action.targets[0]
+        let target = if action.targets.len() == 1 { "PID ${p.pid} • " } else { "" }
+        return "$op ×${action.targets.len()}? y/n • ${target}UID ${p.uid} • ${p.name}"
+    }
+    if !s.message.is_empty() { return " ${s.message}  ${s.input}" }
+    if s.prompt == "filter" { return " Filter / ${s.input}▏  Enter Apply  Esc Cancel" }
+    if s.prompt == "signal" { return " Signal 1–64 / ${s.input}▏  Enter Review  Esc Cancel" }
+    if s.prompt == "priority" { return " Nice -20…19 / ${s.input}▏  Enter Review  Esc Cancel" }
+    " / Filter  Enter Expand  t Terminate  k Kill  v View  ? Help  q Quit"
+}
+
+pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if height == 0 { return lines }
+    if s.help && s.pending.is_none() {
+        let help: Vec<str> = [
+            " bps • Help", " ↑ ↓  Move    PgUp PgDn  Page    Home End  First / last",
+            " ← →  Sort    r  Reverse    e  Tree    v  View",
+            " Enter  Expand / collapse    /  Filter    Del  Clear",
+            " t  SIGTERM    k  SIGKILL    s  Signal    N  Priority",
+            " y  Confirm    n  Cancel    Esc  Back    q  Quit    Any key closes help"
+        ]
+        for i in 0..height {
+            let line = if i < help.len() { help[i].clone() } else { "" }
+            lines.push(dash_fit(line, width))
+        }
+        return lines
+    }
+    let cpu = dash_percent(s.snap.cpu ?? -1.0)
+    let gpu = "—"
+    let title = "GPU"
+    let details = " VRAM —"
+    if s.snap.gpus.len() > 0 {
+        let g = s.snap.gpus[0]
+        gpu = dash_percent(g.usage ?? -1.0)
+        title = "GPU · ${g.name}"
+        if g.used is .Some(used) && g.total is .Some(total) {
+            details = " VRAM ${dash_size(used)} / ${dash_size(total)}"
+        }
+        if g.temp is .Some(temp) { details.push("  ${dash_decimal(temp)}°C") }
+    }
+    if height >= 10 {
+        let l = width / 2
+        let r = width - l
+        lines.push("${dash_title("CPU", l)}${dash_title(title, r)}")
+        lines.push("${dash_meter(cpu, s.cpu_history, l)}${dash_meter(gpu, s.gpu_history, r)}")
+        let cores = s.snap.cpu_cores.len().saturating_sub(1)
+        let count = if cores > 0 { " $cores logical CPUs" } else { " Logical CPUs —" }
+        lines.push("${dash_box(count, l)}${dash_box(details, r)}")
+        lines.push("${dash_bottom(l)}${dash_bottom(r)}")
+        lines.push(dash_memory(s, width))
+        let filter = if s.filter.is_empty() { "" } else { " / ${s.filter}" }
+        let mode = if s.tree { "Tree" } else { "Tasks" }
+        lines.push(dash_title("$mode · ${s.sort}$filter", width))
+        lines.push(dash_columns(DashColumns { label: "   Application", owner: "UID", id: "PID / #", cpu: "CPU", rss: "Memory" }, width))
+    } else if height > 1 {
+        lines.push(dash_fit(" CPU $cpu   GPU $gpu", width))
+    }
+    let page = if height >= 10 { height - 9 } else { height.saturating_sub(2) }
+    for i in 0..page {
+        let index = s.scroll + i
+        if index < s.rows.len() {
+            lines.push(dash_task(s.rows[index], index == s.selected, width))
+        } else {
+            let empty = if i == 0 { " No processes" } else { "" }
+            lines.push(dash_box(empty, width))
+        }
+    }
+    if height >= 10 { lines.push(dash_bottom(width)) }
+    lines.push(dash_fit(dash_footer(s), width))
+    lines
+}

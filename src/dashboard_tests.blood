@@ -1,0 +1,86 @@
+namespace bps
+
+test "terminal cells neutralize process control sequences without splitting graphemes" {
+    assert dash_fit("a\x1b[2Jb\n", 8) == "a?[2Jb? "
+    assert dash_fit("界界", 3) == "界 "
+    assert dash_fit("abc", 0) == ""
+    assert dash_fit("x\u{009b}a\u{202e}", 4) == "x?a?"
+}
+
+test "dashboard units and history distinguish missing readings from zero" {
+    assert dash_size(1073741824) == "1 GiB"
+    assert dash_size(1572864) == "1.5 MiB"
+    assert dash_percent(-1.0) == "—"
+    assert dash_percent(0.0) == "0%"
+    assert dash_percent(32.56) == "32.6%"
+    assert dash_graph([10.0, 0.0, -1.0, 100.0], 3) == "▁ █"
+}
+
+priv fn frame_task(pid: u64) -> Process {
+    Process { pid, parent: 1, uid: 1000, name: "kitty\x1b[2J\n", start: 1, ticks: 10, rss: 1024,
+        cpu: 4.5, state: "S", nice: 0, threads: 1, command: "kitty" }
+}
+
+test "dashboard sizes every line, including narrow and empty terminals" {
+    let s = Dashboard {}
+    for w in [0u64, 1u64, 12u64, 39u64, 60u64, 81u64, 120u64] {
+        for h in [0u64, 1u64, 4u64, 10u64, 24u64] {
+            let frame = dashboard(s, w, h)
+            assert frame.len() == h
+            for line in frame { assert line.str_width() == w }
+        }
+    }
+    let frame = dashboard(s, 80, 16)
+    assert frame[1].contains("—") && frame[2].contains("VRAM")
+    assert frame[7].contains("No processes")
+}
+
+test "dashboard shows live metrics, selected group and frozen confirmation" {
+    let s = Dashboard {}
+    s.snap.cpu = .Some(24.0)
+    s.snap.gpus.push(GpuSample { name: "GTX 1070", usage: .Some(47.0), used: .Some(1073741824),
+        total: .Some(8589934592), temp: .Some(61.0), power: .None, core_mhz: .None, memory_mhz: .None, fan: .None })
+    s.cpu_history = [25.0, 100.0]
+    s.gpu_history = [10.0, 50.0]
+    s.snap.network = .Some(IoRates { read_per_sec: 1024.0, write_per_sec: 2048.0 })
+    s.snap.memory = parse_memory("MemTotal: 4096 kB\nMemFree: 2048 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    s.rows.push(TaskRow { name: "kitty\x1b[2J\n", members: [frame_task(11), frame_task(12)], cpu: 9.0,
+        rss: 2048, depth: 0, group: true, expanded: false })
+    let frame = dashboard(s, 80, 14)
+    assert frame[0].contains("CPU") && frame[0].contains("GTX 1070")
+    assert frame[1].contains("24%") && frame[1].contains("47%") && frame[1].contains("█")
+    assert frame[2].contains("61°C") && frame[2].contains("8 GiB")
+    assert frame[4].contains("2 MiB") && frame[4].contains("1 KiB/s") && frame[4].contains("2 KiB/s")
+    assert frame[7].contains("kitty") && frame[7].contains("9%") && frame[7].contains("▸")
+    s.pending = freeze_action(s.rows[0].members, 9, 0)
+    s.prompt = "confirm"
+    let confirm = dashboard(s, 80, 14)
+    assert confirm[13].contains("SIGKILL") && confirm[13].contains("2") && confirm[13].contains("kitty")
+    for line in confirm { assert !line.contains("\x1b") && !line.contains("\n") && line.str_width() == 80 }
+}
+
+test "filter and help display active keys" {
+    let s = Dashboard {}
+    s.prompt = "filter"
+    s.input = "term"
+    assert dashboard(s, 80, 15)[14].contains("term")
+    s.prompt = ""
+    s.help = true
+    let frame = dashboard(s, 80, 15)
+    assert frame[0].contains("Help")
+}
+
+test "long hostile target names cannot hide confirmation keys or count on resize" {
+    let s = Dashboard {}
+    let a = frame_task(42)
+    a.name = "\x1b]52;name\x07\n"; a.name.push(std.text.repeat("界", 60))
+    let b = a.clone()
+    b.pid = 43
+    s.pending = freeze_action([a, b], 9, 0)
+    for w in [16u64, 32u64, 60u64, 80u64] {
+        let footer = dashboard(s, w, 4)[3]
+        assert footer.contains("2") && footer.contains("y/n") && footer.contains("SIGKILL")
+        assert !footer.contains("\x1b") && !footer.contains("\x07") && !footer.contains("\n")
+        assert footer.str_width() == w
+    }
+}
