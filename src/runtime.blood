@@ -93,7 +93,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
         let sensors = read_sensors(prefs,energy,elapsed)
         energy = sensors.energy
         let detail = read_detail(query, procs, sensors.uptime)
-        let gpus: Vec<GpuSample> = if vendors.nvidia { read_nvidia() } else { [] }
+        let gpus: Vec<GpuSample> = if vendors.nvidia { read_nvidia_with_pcie(prefs.pcie) } else { [] }
         if vendors.amd { for gpu in move read_amd() { gpus.push(move gpu) } }
         if vendors.intel { for gpu in move read_intel() { gpus.push(move gpu) } }
         let snap = Snapshot {

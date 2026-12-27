@@ -85,7 +85,3 @@ pub fn read_nvidia_with_pcie(enabled: bool) -> Vec<GpuSample> needs { std.sys.Pr
     }
     rows
 }
-
-pub fn read_nvidia() -> Vec<GpuSample> needs { std.sys.Process } {
-    read_nvidia_with_pcie(false)
-}
