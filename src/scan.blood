@@ -1,0 +1,51 @@
+namespace bps
+
+// Linux ELF64 little-endian auxiliary vector. Zero means unavailable.
+fn aux_value(key: u64) -> u64 needs { std.sys.Fs } {
+    let data = std.sys.Fs.read("/proc/self/auxv") ?? []
+    for i in 0..(data.len() / 16) {
+        let tag = std.bytes.load_u64_le(data.view_of(), i * 16)
+        if tag == 0 { break }
+        if tag == key { return std.bytes.load_u64_le(data.view_of(), i * 16 + 8) }
+    }
+    0
+}
+
+fn read_pid(pid: u64, page_size: u64) -> Option<Process> needs { std.sys.Fs } {
+    if pid == 0 || page_size == 0 { return .None }
+    let .Some(stat) = (try std.sys.Fs.read_text("/proc/$pid/stat")).ok() else { return .None }
+    let .Some(status) = (try std.sys.Fs.read_text("/proc/$pid/status")).ok() else { return .None }
+    let cmd = std.sys.Fs.read_text("/proc/$pid/cmdline") ?? ""
+    let .Some(p) = parse_process(stat, status, cmd, page_size) else { return .None }
+    if p.pid != pid { return .None }
+    .Some(move p)
+}
+
+pub fn read_process(pid: u64) -> Option<Process> needs { std.sys.Fs } {
+    read_pid(pid, aux_value(6)) // AT_PAGESZ
+}
+
+pub fn read_processes() -> Vec<Process> needs { std.sys.Fs } {
+    let page_size = aux_value(6)
+    if page_size == 0 { return [] }
+    let rows: Vec<Process> = []
+    let entries = std.sys.Fs.list("/proc") ?? []
+    for i in 0..entries.len() {
+        let .Some(pid) = (try std.num.parse_u64(entries[i].name)).ok() else { continue }
+        if read_pid(pid, page_size) is .Some(p) { rows.push(move p) }
+    }
+    rows
+}
+
+pub fn update_cpu(before: Vec<Process>, move after: Vec<Process>, elapsed: f64) -> Vec<Process> needs { std.sys.Fs } {
+    let hz = aux_value(17) // AT_CLKTCK
+    let index: Map<u64, u64> = Map.with_capacity(before.len())
+    for i in 0..before.len() { index.insert(before[i].pid, i) }
+    let rows: Vec<Process> = Vec.with_capacity(after.len())
+    for p in move after {
+        let i = index.get(p.pid) ?? before.len()
+        p.cpu = if i < before.len() { process_cpu(before[i], p, elapsed, hz).unwrap_or(-1.0) } else { -1.0 }
+        rows.push(move p)
+    }
+    rows
+}

@@ -1,0 +1,47 @@
+namespace bps
+
+test "scan skips missing metadata and reads page size and clock ticks from auxv" {
+    provide { std.sys.MemFs } {
+        assert read_processes().len() == 0
+        std.sys.Fs.create_dir("/proc")?
+        std.sys.Fs.create_dir("/proc/self")?
+        std.sys.Fs.create_dir("/proc/12")?
+        std.sys.Fs.create_dir("/proc/13")?
+        std.sys.write_text("/proc/13/stat", "13 (hidden) S 1 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4")?
+        std.sys.write_text("/proc/12/stat", "12 (scan) S 1 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4")?
+        std.sys.write_text("/proc/12/status", "Uid:\t1000\t1000\t1000\t1000\n")?
+        assert read_process(12).is_none()
+        std.sys.Fs.write("/proc/self/auxv", [6,0,0,0,0,0,0,0, 0,32,0,0,0,0,0,0, 17,0,0,0,0,0,0,0, 50,0,0,0,0,0,0,0])?
+        assert read_process(13).is_none()
+        let before = read_processes()
+        assert before.len() == 1 && before[0].rss == 32768
+        assert before[0].command == ""
+        std.sys.write_text("/proc/12/cmdline", "scan\x00-v\x00")?
+        let .Some(current) = read_process(12) else { assert false; return }
+        assert current.command == "scan -v"
+        let active = before[0].clone()
+        active.ticks += 50
+        let reused = active.clone()
+        reused.start += 1
+        let fresh = active.clone()
+        fresh.pid = 99
+        let updated = update_cpu(before, [move fresh, move active], 0.5)
+        assert updated[0].cpu == -1.0 && updated[1].cpu == 200.0
+        assert update_cpu(before, [move reused], 0.5)[0].cpu == -1.0
+        assert update_cpu(before, [], 0.5).len() == 0
+    }
+}
+
+test "live process list contains the test process" {
+    provide { std.sys.SystemFs } {
+        let stat = std.sys.Fs.read_text("/proc/self/stat")?
+        let pid = std.num.parse_u64(stat.split_whitespace()[0])?
+        let .Some(me) = read_process(pid) else { assert false; return }
+        assert me.pid == pid
+        let found = false
+        for p in read_processes() {
+            if p.pid == pid && p.start == me.start { found = true }
+        }
+        assert found
+    }
+}
