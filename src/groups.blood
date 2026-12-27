@@ -1,0 +1,23 @@
+namespace bps
+
+pub struct TaskGroup {
+    pub name: str, pub uid: u64, pub members: Vec<Process>, pub rss: u64, pub cpu: f64
+}
+
+pub fn group_tasks(rows: Vec<Process>) -> Vec<TaskGroup> {
+    let groups: Vec<TaskGroup> = []
+    let positions: Map<str, u64> = Map.new()
+    for p in rows {
+        let key = "${p.uid}:${p.name}"
+        let i = positions.lookup(key) ?? groups.len()
+        if i == groups.len() {
+            positions.insert(key, i)
+            groups.push(TaskGroup { name: p.name.clone(), uid: p.uid, members: [], rss: 0, cpu: 0.0 })
+        }
+        groups[i].members.push(p.clone())
+        groups[i].rss = groups[i].rss.saturating_add(p.rss)
+        let cpu = groups[i].cpu
+        groups[i].cpu = if cpu < 0.0 || p.cpu < 0.0 { -1.0 } else { cpu + p.cpu }
+    }
+    groups
+}

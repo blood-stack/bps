@@ -1,0 +1,45 @@
+namespace bps
+
+priv fn group_fixture(pid: u64, uid: u64, name: str) -> Process {
+    Process {
+        pid, uid, name: name.clone(), parent: 1, start: pid, ticks: 0, threads: 1,
+        state: "S", nice: 0, rss: pid * 100, cpu: 12.5, command: "/path/$pid/$name"
+    }
+}
+
+test "ten same-owner tasks from different paths expand in input order" {
+    let rows: Vec<Process> = []
+    for pid in 1..11 { rows.push(group_fixture(pid, 1000, "vesktop")) }
+    let groups = group_tasks(rows)
+    assert groups.len() == 1
+    assert groups[0].name == "vesktop" && groups[0].uid == 1000
+    assert groups[0].members.len() == 10
+    assert groups[0].rss == 5500 && groups[0].cpu == 125.0
+    for i in 0..10 {
+        assert groups[0].members[i].pid == i + 1
+        assert groups[0].members[i].command == rows[i].command
+    }
+}
+
+test "exact truncated names group by owner and preserve first appearance" {
+    let a = group_fixture(8, 7, "123456789abcdef")
+    let b = group_fixture(2, 1, "123456789abcdef")
+    let c = group_fixture(9, 7, "123456789abcdeF")
+    let d = group_fixture(3, 7, "123456789abcdef")
+    d.command = "/another/123456789abcdef-long"
+    let groups = group_tasks([a, b, c, d])
+    assert groups.len() == 3
+    assert groups[0].members.len() == 2 && groups[0].members[1].pid == 3
+    assert groups[1].uid == 1 && groups[2].name == "123456789abcdeF"
+    assert group_tasks([]).len() == 0
+}
+
+test "unknown member CPU makes the total unavailable and RSS cannot wrap" {
+    let a = group_fixture(1, 7, "worker")
+    let b = group_fixture(2, 7, "worker")
+    b.cpu = -1.0
+    b.rss = std.u64.MAX
+    let groups = group_tasks([a, b, group_fixture(3, 7, "worker")])
+    assert groups[0].cpu == -1.0 && groups[0].rss == std.u64.MAX
+    assert groups[0].members[0].cpu == 12.5
+}
