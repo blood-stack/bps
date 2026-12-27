@@ -240,6 +240,7 @@ pub fn load_config(root: str) -> Config needs { std.sys.Fs } {
 
 pub fn apply_config(c: Config, mut s: Dashboard) {
     s.vim_keys = c.values.lookup("vim_keys") == .Some("true")
+    s.metrics = c.values.clone()
     s.classic = c.values.lookup("classic") == .Some("true")
     s.update_ms = std.num.parse_u64(c.values.lookup("update_ms") ?? "2000") ?? 2000
     s.sort = c.values.lookup("proc_sorting") ?? "cpu direct"

@@ -20,6 +20,8 @@ pub struct Dashboard {
     detail_source: DetailQuery = DetailQuery {},
     detail_cpu: Vec<f64> = [], detail_rss: Vec<f64> = [],
     pub vim_keys: bool = false, pub theme_name: str = "Default", pub themes: Vec<str> = [],
+    pub upper_history: Vec<f64> = [], pub lower_history: Vec<f64> = [],
+    pub metrics: Map<str,str> = Map.new(), pub ram_history: Vec<f64> = [], pub swap_history: Vec<f64> = [],
     pub presets: str = DEFAULT_PRESETS, pub disable_presets: str = "Off",
     pub net_auto: bool = true, pub net_sync: bool = true, pub net_reset: Map<str,IoSample> = Map.new(),
     pub net_upload: u64 = 100, pub net_download: u64 = 100,
@@ -123,6 +125,8 @@ fn rebuild_rows(mut s: Dashboard) {
 }
 
 pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
+    memory_tick(mut s,snap.memory)
+    cpu_tick(mut s,snap)
     s.cpu_history.push(snap.cpu.unwrap_or(-1.0))
     if s.paused { snap.processes = std.mem.replace(mut s.snap.processes, []) }
     if s.gpu_index >= snap.gpus.len() { s.gpu_index = 0 }
@@ -130,8 +134,11 @@ pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
     s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[gpu].usage.unwrap_or(-1.0) })
     if s.iface >= snap.interfaces.len() { s.iface = 0 }
     if s.snap.interfaces.len() == 0 {
+        let preferred = s.metrics.lookup("net_iface") ?? ""
+        let found = false
         for i in 0..snap.interfaces.len() {
-            if snap.interfaces[i].name != "lo" { s.iface = i; break }
+            if snap.interfaces[i].name == preferred { s.iface = i; break }
+            if !found && snap.interfaces[i].name != "lo" { s.iface = i; found = true }
         }
     }
     let rate: Option<IoRates> = if s.iface < snap.net_rates.len() { snap.net_rates[s.iface] } else { .None }

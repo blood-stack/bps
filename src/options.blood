@@ -11,7 +11,7 @@ fn network_graph(s: Dashboard, upload: bool, width: u64) -> str {
     let scaled: Vec<f64> = []
     if upload { for n in s.tx_history { scaled.push(100.0 * n / peak) } }
     else { for n in s.rx_history { scaled.push(100.0 * n / peak) } }
-    dash_graph(scaled,width)
+    metric_graph(s,"net",scaled,width)
 }
 
 fn network_total(s: Dashboard, upload: bool) -> str {
@@ -22,5 +22,5 @@ fn network_total(s: Dashboard, upload: bool) -> str {
         let offset = if upload { base.write_bytes } else { base.read_bytes }
         if n >= offset { n -= offset }
     }
-    dash_size(n)
+    metric_size(s,n)
 }

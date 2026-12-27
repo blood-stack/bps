@@ -1,0 +1,143 @@
+namespace bps
+
+fn metric_size(s: Dashboard, bytes: u64) -> str {
+    if s.metrics.lookup("base_10_sizes") != .Some("true") { return dash_size(bytes) }
+    let units: Vec<str> = ["B","kB","MB","GB","TB","PB","EB"]
+    let amount = bytes.to_f64()
+    let i = 0u64
+    while amount >= 1000.0 && i + 1 < units.len() { amount /= 1000.0; i += 1 }
+    "${dash_decimal(amount)} ${units[i]}"
+}
+
+fn metric_temp(s: Dashboard, c: f64) -> str {
+    match s.metrics.lookup("temp_scale") ?? "celsius" {
+        "fahrenheit" => "${dash_decimal(c * 1.8 + 32.0)}°F",
+        "kelvin" => "${dash_decimal(c + 273.15)} K",
+        "rankine" => "${dash_decimal((c + 273.15) * 1.8)}°R",
+        _ => "${dash_decimal(c)}°C",
+    }
+}
+
+fn metric_name(s: Dashboard, key: str, name: str) -> str {
+    let custom = s.metrics.lookup(key) ?? ""
+    if custom.is_empty() { name.clone() } else { custom }
+}
+
+fn disk_visible(s: Dashboard, path: str) -> bool {
+    let filter = s.metrics.lookup("disks_filter") ?? ""
+    if filter.trim().is_empty() { return true }
+    if filter.starts_with("exclude=") { return !filter[8..filter.len()].split_whitespace().contains(path) }
+    filter.split_whitespace().contains(path)
+}
+
+fn memory_tick(mut s: Dashboard, m: Option<MemorySample>) {
+    let ram = -1.0
+    let swap = -1.0
+    if m is .Some(sample) {
+        if sample.total > 0 { ram = 100.0 * sample.used.to_f64() / sample.total.to_f64() }
+        if sample.swap_total > 0 { swap = 100.0 * sample.swap_used.to_f64() / sample.swap_total.to_f64() }
+    }
+    s.ram_history.push(ram)
+    s.swap_history.push(swap)
+    if s.ram_history.len() > 120 { s.ram_history.drop_front(1); s.swap_history.drop_front(1) }
+}
+
+fn metric_symbol(s: Dashboard, panel: str) -> str {
+    if s.metrics.lookup("force_tty") == .Some("true") { return "tty" }
+    let symbol = s.metrics.lookup("graph_symbol_$panel") ?? "default"
+    if symbol == "default" { return s.metrics.lookup("graph_symbol") ?? "block" }
+    symbol
+}
+
+priv fn level(value: f64, rows: u64, y: u64) -> u64 {
+    if value < 0.0 || !value.is_finite() { return 0 }
+    let n = (std.num.min(value,100.0) * rows.to_f64() * 0.08).to_u64()
+    std.num.min(8u64,std.num.max(1u64,n).saturating_sub((rows - 1 - y) * 8))
+}
+
+fn metric_row(symbol: str, values: Vec<f64>, width: u64, rows: u64, y: u64) -> str {
+    if symbol == "block" && rows == 1 { return dash_graph(values,width) }
+    let step = if symbol == "braille" { 2u64 } else { 1u64 }
+    let count = std.num.min(width,(values.len() + step - 1) / step)
+    let text = std.text.repeat(" ",width-count)
+    let bars: Vec<str> = if symbol == "tty" { [" ","░","░","▒","▒","▒","▒","█","█"] }
+        else { [" ","▁","▂","▃","▄","▅","▆","▇","█"] }
+    // Braille columns use dots 7,3,2,1 and 8,6,5,4 from bottom to top.
+    let left: Vec<u32> = [0,64,68,70,71]
+    let right: Vec<u32> = [0,128,160,176,184]
+    for col in 0..count {
+        let i = values.len() - 1 - (count - 1 - col) * step
+        let n = level(values[i],rows,y)
+        if step == 1 { text.push(bars[n]); continue }
+        let prev = if i == 0 { 0u64 } else { level(values[i-1],rows,y) }
+        let dots = left[(prev+1)/2] + right[(n+1)/2]
+        if dots == 0 { text.push(" ") } else { text.push(std.text.from_scalar(0x2800u32 + dots)) }
+    }
+    text
+}
+
+fn metric_graph(s: Dashboard, panel: str, values: Vec<f64>, width: u64) -> str {
+    metric_row(metric_symbol(s,panel),values,width,1,0)
+}
+
+fn metric_bitrate(s: Dashboard, bytes: f64) -> str {
+    let mode = s.metrics.lookup("base_10_bitrate") ?? "Auto"
+    let decimal = mode == "True" || (mode == "Auto" && s.metrics.lookup("base_10_sizes") == .Some("true"))
+    let base = if decimal { 1000.0 } else { 1024.0 }
+    let units: Vec<str> = if decimal { ["bps","Kbps","Mbps","Gbps","Tbps"] } else { ["bps","Kibps","Mibps","Gibps","Tibps"] }
+    let amount = bytes * 8.0
+    let i = 0u64
+    while amount >= base && i + 1 < units.len() { amount /= base; i += 1 }
+    "${dash_decimal(amount)} ${units[i]}"
+}
+
+fn inline_gpu(s: Dashboard, snap: Snapshot) -> bool {
+    let mode = s.metrics.lookup("show_gpu_info") ?? "Auto"
+    snap.gpus.len() > 0 && (mode == "On" || (mode == "Auto" && !s.show_gpu))
+}
+
+priv fn cpu_source(s: Dashboard, snap: Snapshot, source: str) -> f64 {
+    if source == "total" || source == "Auto" { return snap.cpu ?? -1.0 }
+    if source == "gpu-totals" {
+        if snap.gpus.len() == 0 { return -1.0 }
+        let sum = 0.0
+        for g in snap.gpus {
+            let .Some(v) = g.usage else { return -1.0 }
+            sum += v
+        }
+        return sum / snap.gpus.len().to_f64()
+    }
+    if s.snap.cpu_cores.len() == 0 || snap.cpu_cores.len() == 0 { return -1.0 }
+    let a = s.snap.cpu_cores[0]
+    let b = snap.cpu_cores[0]
+    if a.name != "cpu" || cpu_percent(a,b).is_none() { return -1.0 }
+    let fields: Vec<str> = ["user","nice","system","idle","iowait","irq","softirq","steal"]
+    let total = 0.0
+    let chosen = -1.0
+    for i in 0..b.ticks.len() {
+        let delta = (b.ticks[i] - a.ticks[i]).to_f64()
+        if i < fields.len() && fields[i] == source { chosen = delta }
+        total += delta
+    }
+    if chosen < 0.0 { -1.0 } else { chosen * 100.0 / total }
+}
+
+fn cpu_tick(mut s: Dashboard, snap: Snapshot) {
+    let upper = s.metrics.lookup("cpu_graph_upper") ?? "Auto"
+    let lower = s.metrics.lookup("cpu_graph_lower") ?? "Auto"
+    if lower == "Auto" { lower = if inline_gpu(s,snap) { "gpu-totals" } else { upper.clone() } }
+    let top = cpu_source(s,snap,upper)
+    let bottom = if lower == upper { top } else { cpu_source(s,snap,lower) }
+    s.upper_history.push(top)
+    s.lower_history.push(bottom)
+    if s.upper_history.len() > 120 { s.upper_history.drop_front(1); s.lower_history.drop_front(1) }
+}
+
+fn cpu_graph_row(s: Dashboard, width: u64, rows: u64, y: u64) -> str {
+    let symbol = metric_symbol(s,"cpu")
+    if s.upper_history.is_empty() { return metric_row(symbol,s.cpu_history,width,rows,y) }
+    let top = if s.metrics.lookup("cpu_single_graph") == .Some("true") { rows } else { (rows+1)/2 }
+    if y < top { return metric_row(symbol,s.upper_history,width,top,y) }
+    let row = if s.metrics.lookup("cpu_invert_lower") == .Some("false") { y-top } else { rows-1-y }
+    metric_row(symbol,s.lower_history,width,rows-top,row)
+}

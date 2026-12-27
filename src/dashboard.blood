@@ -70,19 +70,21 @@ fn dash_bottom(width: u64) -> str {
     dash_fit("╰${std.text.repeat("─", width.saturating_sub(2))}╯", width)
 }
 
-fn dash_meter(percent: str, history: Vec<f64>, width: u64) -> str {
-    let chart = dash_graph(history, width.saturating_sub(12))
+fn dash_meter(s: Dashboard, panel: str, percent: str, history: Vec<f64>, width: u64) -> str {
+    let chart = metric_graph(s,panel,history,width.saturating_sub(12))
     dash_box(" ${dash_fit(percent, 7)} $chart", width)
 }
 
 priv fn dash_memory(s: Dashboard, width: u64) -> str {
     let network = "↓ —  ↑ —"
     if s.snap.network is .Some(n) {
-        network = "↓ ${dash_size(n.read_per_sec.to_u64())}/s  ↑ ${dash_size(n.write_per_sec.to_u64())}/s"
+        let rx = "↓ ${metric_size(s,n.read_per_sec.to_u64())}/s"
+        let tx = "↑ ${metric_size(s,n.write_per_sec.to_u64())}/s"
+        network = if s.metrics.lookup("swap_upload_download") == .Some("true") { "$tx  $rx" } else { "$rx  $tx" }
     }
     let ram = " RAM —"
     if s.snap.memory is .Some(m) && m.total > 0 {
-        let amount = "${dash_size(m.used)} / ${dash_size(m.total)}"
+        let amount = "${metric_size(s,m.used)} / ${metric_size(s,m.total)}"
         let bar = ""
         if width >= amount.str_width() + network.str_width() + 23 {
             let count = (m.used.to_f64() / m.total.to_f64() * 12.0).to_u64()
@@ -132,13 +134,15 @@ fn dash_footer(s: Dashboard) -> str {
     if s.prompt == "filter" { return " Filter / ${s.input}▏  Enter Apply  Esc Cancel" }
     if s.prompt == "signal" { return " Signal 1–64 / ${s.input}▏  Enter Review  Esc Cancel" }
     if s.prompt == "priority" { return " Nice -20…19 / ${s.input}▏  Enter Review  Esc Cancel" }
-    " / Filter  Enter Expand  t Terminate  k Kill  v View  ? Help  q Quit"
+    let kill = if s.vim_keys { "K" } else { "k" }
+    " / Filter  Enter Expand  t Terminate  $kill Kill  v View  ? Help  q Quit"
 }
 
 pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
     let lines: Vec<str> = []
     if height == 0 { return lines }
     if s.help && s.pending.is_none() {
+        let kill = if s.vim_keys { "K" } else { "k" }
         let help: Vec<str> = [
             " bps • Help", " ↑ ↓  Move    PgUp PgDn  Page    Home End  First / last",
             " ← →  Sort    r  Reverse    e  Tree    v  View",
@@ -146,10 +150,10 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
             " 1–4  Panels    5–0  GPU    m  Menu    p P  Presets    o  Options",
             " n b  Interface    d  Disks    i  I/O    + -  Refresh interval",
             " c  Per-core CPU    %  Memory percent    u  Pause    F  Follow",
-            if s.vim_keys { " t  SIGTERM    K  SIGKILL    s  Signal    N  Priority    hjkl  Move/sort    g/G  Ends" }
-            else { " t  SIGTERM    k  SIGKILL    s  Signal    N  Priority" },
+            " t  SIGTERM    $kill  SIGKILL    s  Signal    N  Priority",
             " y  Confirm    n  Cancel    Esc  Back    q  Quit    Any key closes help"
         ]
+        if s.vim_keys { help.push(" j k  Move    h l  Sort    g G  First / last    H  Help") }
         for i in 0..height {
             let line = if i < help.len() { help[i].clone() } else { "" }
             lines.push(dash_fit(line, width))
@@ -165,18 +169,18 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
     if s.snap.gpus.len() > 0 {
         let g = s.snap.gpus[0]
         gpu = dash_percent(g.usage ?? -1.0)
-        title = "GPU · ${g.name}"
+        title = "GPU · ${metric_name(s,"custom_gpu_name0",g.name)}"
         if g.used is .Some(used) && g.total is .Some(total) {
-            details = " VRAM ${dash_size(used)} / ${dash_size(total)}"
+            details = " VRAM ${metric_size(s,used)} / ${metric_size(s,total)}"
         }
-        if g.temp is .Some(temp) { details.push("  ${dash_decimal(temp)}°C") }
+        if s.metrics.lookup("check_temp") != .Some("false") && g.temp is .Some(temp) { details.push("  ${metric_temp(s,temp)}") }
     }
     if height >= 10 {
         let l = width / 2
         let r = width - l
-        lines.push("${dash_title("CPU", l)}${dash_title(title, r)}")
-        lines.push("${dash_meter(cpu, s.cpu_history, l)}${dash_meter(gpu, s.gpu_history, r)}")
-        let count = cpu_label(s.snap)
+        lines.push("${dash_title(metric_name(s,"custom_cpu_name","CPU"), l)}${dash_title(title, r)}")
+        lines.push("${dash_meter(s,"cpu",cpu, s.cpu_history, l)}${dash_meter(s,"gpu",gpu, s.gpu_history, r)}")
+        let count = cpu_label(s)
         lines.push("${dash_box(count, l)}${dash_box(details, r)}")
         lines.push("${dash_bottom(l)}${dash_bottom(r)}")
         lines.push(dash_memory(s, width))

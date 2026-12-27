@@ -89,12 +89,12 @@ fn detail_lines(s: Dashboard, width: u64) -> Vec<str> {
     if s.snap.detail is .Some(d) && d.pid == p.pid && d.start == p.start {
         parent = d.parent.clone()
         if d.elapsed is .Some(t) { elapsed = "${t / 3600}h ${t / 60 % 60}m ${t % 60}s" }
-        if d.read is .Some(n) { read = dash_size(n) }
-        if d.written is .Some(n) { written = dash_size(n) }
+        if d.read is .Some(n) { read = metric_size(s,n) }
+        if d.written is .Some(n) { written = metric_size(s,n) }
         rss = d.rss
     }
     lines[0] = " PID ${p.pid}  PPID ${p.parent} $parent  UID ${p.uid}  ${p.name}"
-    lines[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${dash_size(rss)}"
+    lines[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${metric_size(s,rss)}"
     lines[2] = " ${p.command}"
     lines[3] = " Elapsed $elapsed  Read $read  Write $written"
     if q != s.detail_source { return lines }
@@ -103,8 +103,8 @@ fn detail_lines(s: Dashboard, width: u64) -> Vec<str> {
     for n in s.detail_rss { if n > peak { peak = n } }
     let scaled: Vec<f64> = []
     for n in s.detail_rss { scaled.push(100.0 * n / peak) }
-    lines[4] = " CPU ${dash_graph(s.detail_cpu, span)}  ${dash_percent(p.cpu)}"
-    lines[5] = " RSS ${dash_graph(scaled, span)}  ${dash_size(rss)}"
+    lines[4] = " CPU ${metric_graph(s,"proc",s.detail_cpu, span)}  ${dash_percent(p.cpu)}"
+    lines[5] = " RSS ${metric_graph(s,"proc",scaled, span)}  ${metric_size(s,rss)}"
     lines
 }
 

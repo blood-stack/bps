@@ -1,0 +1,111 @@
+namespace bps
+
+priv fn metric_demo(text: str) -> Dashboard {
+    let s = Dashboard {}
+    apply_config(parse_config(text),mut s)
+    dashboard_update(mut s, Snapshot {
+        cpu: .Some(50.0), memory: parse_memory("MemTotal: 2048 kB\nMemAvailable: 1024 kB\nMemFree: 0 kB\nCached: 0 kB\nSwapTotal: 1024 kB\nSwapFree: 0 kB"),
+        gpus: [GpuSample { name: "Board", usage: .Some(100.0), used: .Some(2000000), total: .Some(4000000), temp: .Some(20.0),
+            power: .None, core_mhz: .None, memory_mhz: .None, fan: .None }],
+        network: .Some(IoRates { read_per_sec: 1000.0, write_per_sec: 2000.0 }),
+        sensors: Sensors { temp: .Some(40.0), mhz: .Some(3000.0), uptime: .Some(60.0), battery: .Some(90.0), battery_status: "Charging",
+            mounts: [Mount { path: "/boot", kind: "ext4", used: 2000, total: 3000, free: 1000 },
+                     Mount { path: "/data", kind: "ext4", used: 3000, total: 5000, free: 2000 }] }
+    })
+    s
+}
+
+priv fn metric_frame(s: Dashboard) -> str {
+    let text = ""
+    for line in dashboard(s,150,42) { text.push(line) }
+    text
+}
+
+test "custom labels, temperature units and sensor visibility affect both views" {
+    let s = metric_demo("temp_scale=fahrenheit\ncustom_cpu_name=\"Desk CPU\"\ncustom_gpu_name0=FastGPU\nshow_cpu_freq=False\nshow_uptime=false\nshow_battery=false\nshown_boxes=\"cpu mem net proc gpu0\"")
+    for classic_view in [false,true] {
+        s.classic = classic_view
+        let text = metric_frame(s)
+        assert text.contains("104°F") && text.contains("68°F")
+        assert text.contains("Desk CPU") && text.contains("FastGPU")
+        assert !text.contains("GHz") && !text.contains("Charging") && !text.contains("Up 0h")
+    }
+    assert metric_frame(metric_demo("temp_scale=kelvin")).contains("313.2 K")
+    assert metric_frame(metric_demo("temp_scale=rankine")).contains("563.7°R")
+    assert !metric_frame(metric_demo("check_temp=false")).contains("°C")
+}
+
+test "decimal labels, swapped rates, disk filters and hidden swap affect rendered values" {
+    let s = metric_demo("base_10_sizes=true\nswap_upload_download=true\nshow_swap=false\ndisks_filter=\"exclude=/boot\"")
+    assert dashboard(s,120,24)[4].contains("↑ 2 kB/s  ↓ 1 kB/s")
+    s.classic = true
+    let text = metric_frame(s)
+    assert text.contains("/data") && !text.contains("/boot") && !text.contains("Swap")
+    assert text.contains("3 kB / 5 kB")
+    assert text.find("↑ 2 kB/s")? < text.find("↓ 1 kB/s")?
+    assert metric_frame(metric_demo("classic=true\ndisks_filter=/boot")).contains("/boot")
+    assert !metric_frame(metric_demo("classic=true\ndisks_filter=/boot")).contains("/data")
+}
+
+test "memory history is bounded and graph settings honor individual overrides" {
+    let s = metric_demo("classic=true\nmem_graphs=true\ngraph_symbol=tty\ngraph_symbol_mem=braille\ngraph_symbol_gpu=block")
+    assert metric_graph(s,"cpu",[50.0],1) == "▒"
+    assert metric_graph(s,"gpu",[100.0],1) == "█"
+    assert metric_graph(s,"mem",[100.0,100.0],1) == "⣿"
+    assert metric_graph(s,"net",[-1.0],1) == " "
+    assert metric_frame(s).contains("⢠")
+    for _ in 0..124 { dashboard_update(mut s,Snapshot {}) }
+    assert s.ram_history.len() == 120 && s.ram_history[119] < 0.0
+    assert s.swap_history.len() == 120 && s.swap_history[119] < 0.0
+}
+
+test "classic CPU bottom and memory below network move headers and preserve page length" {
+    let s = metric_demo("classic=true\ncpu_bottom=true\nmem_below_net=true\nshow_gpu_info=On")
+    let lines = classic(s,120,32)
+    assert lines[0].contains("Network") && lines[0].contains("Processes")
+    assert lines[19].contains("CPU")
+    assert classic_first_row(s,32) == 2 && classic_page(s,32) == 16
+    assert metric_frame(s).contains("Board")
+}
+
+test "Vim mode reserves lowercase k for movement" {
+    let s = Dashboard {}
+    s.vim_keys = true
+    for view in [false,true] {
+        s.classic = view
+        assert dashboard(s,120,24)[23].contains("K Kill")
+    }
+    s.help = true
+    let text = metric_frame(s)
+    assert text.contains("K  SIGKILL") && text.contains("j k")
+}
+
+test "network bitrate scale and interface selection follow settings" {
+    let s = Dashboard {}
+    apply_config(parse_config("net_iface=wan0\nbase_10_bitrate=True"),mut s)
+    dashboard_update(mut s, Snapshot { interfaces: [
+        IoSample { name:"eth0", read_bytes:0, write_bytes:0 },
+        IoSample { name:"wan0", read_bytes:0, write_bytes:0 }
+    ], net_rates: [.None,.Some(IoRates { read_per_sec:125000.0, write_per_sec:0.0 })] })
+    assert s.iface == 1
+    s.classic = true
+    assert metric_frame(s).contains("1 Mbps")
+}
+
+test "CPU source selection uses tick deltas and distinguishes missing readings" {
+    let s = Dashboard {}
+    apply_config(parse_config("cpu_graph_upper=system\ncpu_graph_lower=gpu-totals"),mut s)
+    dashboard_update(mut s,Snapshot { cpu_cores: parse_cpu("cpu 2 0 1 10") })
+    dashboard_update(mut s,Snapshot { cpu_cores: parse_cpu("cpu 3 0 2 12") })
+    assert s.upper_history[0] < 0.0 && s.upper_history[1] == 25.0
+    assert s.lower_history[1] < 0.0
+}
+
+test "inline GPU reserves a row at 120x32 and hidden info returns it" {
+    let s = metric_demo("classic=true\nshown_boxes=cpu mem net proc")
+    assert classic(s,120,32)[12].contains("Processes")
+    assert classic(s,120,32)[10].contains("Board")
+    apply_config(parse_config("classic=true\nshown_boxes=cpu mem net proc\nshow_gpu_info=Off"),mut s)
+    assert classic(s,120,32)[11].contains("Processes")
+    assert !metric_frame(s).contains("Board")
+}
