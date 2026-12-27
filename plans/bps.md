@@ -172,3 +172,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - 71 tests, clean lint, release and install passed. Verified suspend and resume in tmux. Classic is partial. See matrix for limitations.
 - 83 tests, clean lint, build, install, PTY passed. All settings parse. Runtime subset and five foreground roles. Pinned build failed on GCC 13, release comparison uses 1.4.8+87bb161.
 - Strict acceptance failed on classic geometry, F2 ordering, legacy help alias and extra defaults. Keep required aliases and GPU settings. Match layout and menu, then rerun. Cutover blocked.
+- Rerun passed 94 tests and matched classic heading geometry and F2 selection. Strict comparison still flags the required extra settings and alias. The full runtime matrix and pinned GPU comparison remain incomplete.

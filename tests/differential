@@ -72,8 +72,8 @@ for side in reference candidate; do
 done
 row_ref=$(frame reference | grep -n '⁴proc' | cut -d: -f1)
 row_bps=$(frame candidate | grep -n '─ Processes' | cut -d: -f1)
-if [[ $row_ref != "$row_bps" ]]; then difference "120x32 process heading row btop=$row_ref bps=$row_bps"; fi
-[[ $row_ref == 12 && $row_bps == 7 ]] || fail 'unexpected frame geometry'
+[[ $row_ref == "$row_bps" ]] || fail "120x32 process heading row btop=$row_ref bps=$row_bps"
+echo "PASS 120x32 process heading row $row_bps"
 for state in absent present; do
     send 2
     expect reference '²mem' "$state"
@@ -95,8 +95,8 @@ expect reference '┐help' absent
 expect candidate 'Processes · pid'
 send F2
 expect reference 'Color theme'
-expect candidate 'Update interval'
-difference "F2 first option btop=Color theme bps=Update interval"
+expect candidate 'Color theme'
+[[ $(frame candidate | grep -m1 '❯') == *'Color theme'* ]] || fail 'F2 first option'
 send Escape
 expect reference 'Color theme' absent
 expect candidate 'Processes · pid'

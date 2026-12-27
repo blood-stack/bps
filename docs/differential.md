@@ -17,7 +17,7 @@ The normal run exited 0 and the strict run exited 1. All 13 CLI exit checks matc
 |---|---|---|
 | Help aliases | `--force-utf` | Also advertises legacy `--utf-force` |
 | Defaults | 77 settings | 12 additional GPU keys and `classic` |
-| Process heading at 120×32 | Row 12 | Row 7 |
-| First F2 option | Color theme | Update interval |
+
+After layout and menu changes, both process headings start on row 12 at 120×32. Both F2 menus start on Color theme. The strict run now reports two differences, both listed above. Extra keys and aliases are required by the plan. The comparison does not establish full runtime parity.
 
 Frame checks compare selected labels and positions. They omit dynamic values, process names, terminal colors, graph pixels and mouse behavior. The CPU panel height can vary with hardware. This baseline came from a 12-logical-CPU host. No GPU runtime comparison or process action is performed.
