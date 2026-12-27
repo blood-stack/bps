@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/build
+version=$(build/bps --version)
+if [ "$version" != 'bps 0.1.0' ]; then
+    echo "Unexpected bps version: $version" >&2
+    exit 1
+fi
+install -Dm755 -T build/bps "${HOME:?}/.local/bin/bps"

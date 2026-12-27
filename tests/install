@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+HOME="$home" scripts/install
+binary="$home/.local/bin/bps"
+cmp build/bps "$binary"
+version=$("$binary" --version)
+test "$version" = 'bps 0.1.0'
