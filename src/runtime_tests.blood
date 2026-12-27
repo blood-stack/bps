@@ -1,0 +1,35 @@
+namespace bps
+
+test "dashboard page fits normal and compact terminals" {
+    assert runtime_page(24) == 15
+    assert runtime_page(10) == 1
+    assert runtime_page(8) == 6
+    assert runtime_page(1) == 0
+}
+
+test "runtime ignores key releases and passes navigation and text" {
+    assert runtime_key(.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }) == "up"
+    assert runtime_key(.Key { code: 'N', mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS }) == "N"
+    assert runtime_key(.Key { code: 'y', mods: 0, kind: terminal.KEY_RELEASE }) == ""
+}
+
+test "network rate totals omit loopback and new interfaces" {
+    let a = parse_network("eth0:1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\nlo:0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
+    let b = parse_network("lo:90 0 0 0 0 0 0 0 90 0 0 0 0 0 0 0\neth0:5 0 0 0 0 0 0 0 8 0 0 0 0 0 0 0")
+    assert network_rate([], b, 2.0).is_none()
+    let .Some(rate) = network_rate(a, b, 2.0) else { assert false; return }
+    assert rate.read_per_sec == 2.0 && rate.write_per_sec == 3.0
+}
+
+test "confirmation requires a visible prompt with room for the target count" {
+    let state = Screen {}
+    let .Some(p) = parse_process("12 (safe) S 1 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4", "Uid: 1000", "", 4096) else { assert false; return }
+    dashboard_update(mut state.dashboard, Snapshot { processes: [move p] })
+    assert !dashboard_key(mut state.dashboard, "t")
+    let app = tui.TestApp.new<Update>(20, 8)
+    app.draw { mut v => draw_dashboard(mut state, mut v) }
+    assert !state.can_confirm
+    app.resize(80, 24)
+    app.draw { mut v => draw_dashboard(mut state, mut v) }
+    assert state.can_confirm && app.contains("SIGTERM")
+}

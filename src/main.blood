@@ -5,13 +5,20 @@ fn wants_version(args: Vec<str>) -> bool {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio } {
-        if wants_version(std.os.args()) {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
+              terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if wants_version(args) {
             let text = std.bytes.of_str("bps 0.1.0\n")
             if std.sys.Stdio.write_out_or_broken_pipe(text.view_of()) ?? false { return 0u8 }
             return 1u8
         }
-        std.sys.Stdio.eprintln("Usage: bps --version")
+        if args.len() == 0 {
+            if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return run_dashboard() }
+            std.sys.Stdio.eprintln("bps requires an interactive terminal")
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("Usage: bps [--version]")
         2u8
     }
 }
