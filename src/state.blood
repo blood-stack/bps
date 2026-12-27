@@ -15,6 +15,10 @@ pub struct TaskRow {
 }
 
 pub struct Dashboard {
+    pub theme_name: str = "Default", pub themes: Vec<str> = [],
+    pub presets: str = DEFAULT_PRESETS, pub disable_presets: str = "Off",
+    pub net_auto: bool = true, pub net_sync: bool = true, pub net_reset: Map<str,IoSample> = Map.new(),
+    pub net_upload: u64 = 100, pub net_download: u64 = 100,
     pub show_cpu: bool = true, pub show_gpu: bool = true, pub show_mem: bool = true,
     pub show_net: bool = true, pub show_proc: bool = true, pub show_disks: bool = true,
     pub io_mode: bool = false, pub details: bool = false, pub menu: bool = false,
@@ -203,7 +207,7 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
         rebuild_rows(mut s)
         return false
     }
-    if s.classic && classic_key(mut s,key) { return false }
+    if (s.classic || key == "f2" || key == "o" || key == "m" || key == "escape") && classic_key(mut s,key) { return false }
     if s.classic && !s.show_proc && key != "v" && key != "?" && key != "h" && key != "f1" { return false }
     if key == "?" || key == "h" || key == "f1" { s.help = true; return false }
     if key == "/" || key == "f" { s.prompt = "filter"; s.input = s.filter.clone(); return false }

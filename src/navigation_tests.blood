@@ -12,7 +12,7 @@ test "classic presets and panel toggles keep a visible panel" {
 
 test "menu, options and network controls are modal" {
     let s = Dashboard {}
-    for key in ["v","m","enter","right"] { assert !dashboard_key(mut s,key) }
+    for key in ["v","m","enter","down","right"] { assert !dashboard_key(mut s,key) }
     assert s.options && s.update_ms == 1100
     for key in ["escape","d","i","c","%","u"] { assert !dashboard_key(mut s,key) }
     assert !s.options && !s.show_disks && s.io_mode && s.per_core && s.mem_percent && s.paused
@@ -50,4 +50,55 @@ test "per-device rates and core deltas preserve identity across hotplug" {
     let now = IoSample { name:"eth0", read_bytes:9, write_bytes:15 }
     let deltas = device_deltas([old], [now], 2.0)
     assert deltas[0] is .Some(n) && n.read_per_sec == 3.0 && n.write_per_sec == 5.0
+}
+
+test "F2 opens Color theme first and a live change survives saving" {
+    provide { std.sys.MemFs } {
+        let screen = Screen {}
+        let settings = load_config("/config")
+        configure(mut screen,settings,Cli {},"/config")
+        assert !dashboard_key(mut screen.dashboard,"f2")
+        assert classic_menu(screen.dashboard,80,16)[1].contains("Color theme")
+        assert !dashboard_key(mut screen.dashboard,"right")
+        refresh_palette(mut screen)
+        assert screen.dashboard.theme_name == "TTY" && screen.palette.graph == tui.Color.ansi(10)
+        assert save_config(settings,screen.dashboard)
+        assert load_config("/config").values.lookup("color_theme") == .Some("TTY")
+        assert !dashboard_key(mut screen.dashboard,"left")
+        assert screen.dashboard.theme_name == "Default"
+    }
+}
+
+test "configured presets cycle in order and honor disable settings" {
+    let s = Dashboard {}
+    apply_config(parse_config("classic = true\npresets = \"mem:0:default net:1:block\"\ndisable_presets = \"Default\"\n"),mut s)
+    assert !dashboard_key(mut s,"p") && s.show_mem && !s.show_proc && !s.show_net
+    assert !dashboard_key(mut s,"P") && s.show_net && !s.show_mem
+    s.disable_presets = "All"
+    assert !dashboard_key(mut s,"p") && s.show_net
+}
+
+test "network reset toggles per interface and graph scales use Mebibits" {
+    let s = Dashboard { classic:true, rx_history:[65536.0], tx_history:[131072.0], net_download:1 }
+    s.snap.interfaces = [IoSample { name:"eth0", read_bytes:900, write_bytes:200 }]
+    assert network_graph(s,false,1) == "▅"
+    assert !dashboard_key(mut s,"y") && network_graph(s,false,1) == "█"
+    assert !dashboard_key(mut s,"a") && network_graph(s,false,1) == "▅"
+    assert !dashboard_key(mut s,"z") && network_total(s,false) == "0 B"
+    s.snap.interfaces[0].read_bytes += 11
+    assert network_total(s,false) == "11 B"
+    assert !dashboard_key(mut s,"z") && network_total(s,false) == "911 B"
+}
+
+test "legacy sort columns map to current names" {
+    let s = Dashboard {}
+    apply_config(parse_config("proc_sorting = \"program\""),mut s)
+    assert s.sort == "name"
+    apply_config(parse_config("proc_sorting = \"arguments\""),mut s)
+    assert s.sort == "command"
+}
+
+test "network autoscale keeps a 10 KiB floor on quiet links" {
+    let s = Dashboard { rx_history:[5120.0] }
+    assert network_graph(s,false,1) == "▅"
 }

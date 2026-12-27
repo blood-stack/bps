@@ -1,5 +1,7 @@
 namespace bps
 
+const DEFAULT_PRESETS: str = "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty"
+
 pub struct Config {
     pub values: Map<str,str> = Map.new(), pub path: str = "", pub warnings: Vec<str> = [],
     original: Option<str> = .None
@@ -13,7 +15,7 @@ pub fn config_defaults() -> Config {
     c.values.insert("truecolor", "true")
     c.values.insert("force_tty", "false")
     c.values.insert("disable_presets", "Off")
-    c.values.insert("presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty")
+    c.values.insert("presets", DEFAULT_PRESETS.clone())
     c.values.insert("vim_keys", "false")
     c.values.insert("disable_mouse", "false")
     c.values.insert("rounded_corners", "true")
@@ -121,7 +123,7 @@ priv fn config_valid(key: str, v: str) -> bool {
     let graphs: Vec<str> = ["default","braille","block","tty"]
     if key.starts_with("graph_symbol") { return graphs.contains(v) && (key != "graph_symbol" || v != "default") }
     match key {
-        "proc_sorting" => config_choice(v, ["pid","name","command","threads","user","memory","cpu direct","cpu lazy"]),
+        "proc_sorting" => config_choice(v, ["pid","name","command","program","arguments","threads","user","memory","cpu direct","cpu lazy"]),
         "log_level" => config_choice(v, ["DISABLED","ERROR","WARNING","INFO","DEBUG"]),
         "temp_scale" => config_choice(v, ["celsius","fahrenheit","kelvin","rankine"]),
         "freq_mode" => config_choice(v, ["first","range","lowest","highest","average"]),
@@ -240,6 +242,15 @@ pub fn apply_config(c: Config, mut s: Dashboard) {
     s.classic = c.values.lookup("classic") == .Some("true")
     s.update_ms = std.num.parse_u64(c.values.lookup("update_ms") ?? "2000") ?? 2000
     s.sort = c.values.lookup("proc_sorting") ?? "cpu direct"
+    if s.sort == "program" { s.sort = "name" }
+    if s.sort == "arguments" { s.sort = "command" }
+    s.theme_name = c.values.lookup("color_theme") ?? "Default"
+    s.presets = c.values.lookup("presets") ?? DEFAULT_PRESETS
+    s.disable_presets = c.values.lookup("disable_presets") ?? "Off"
+    s.net_auto = c.values.lookup("net_auto") != .Some("false")
+    s.net_sync = c.values.lookup("net_sync") != .Some("false")
+    s.net_upload = std.num.parse_u64(c.values.lookup("net_upload") ?? "") ?? 100
+    s.net_download = std.num.parse_u64(c.values.lookup("net_download") ?? "") ?? 100
     s.reversed = c.values.lookup("proc_reversed") == .Some("true")
     s.tree = c.values.lookup("proc_tree") == .Some("true")
     s.per_core = c.values.lookup("proc_per_core") == .Some("true")
@@ -261,7 +272,9 @@ priv fn config_changes(c: Config, s: Dashboard) -> Config {
     let next = c.clone()
     next.values.insert("classic", "${s.classic}")
     next.values.insert("update_ms", "${s.update_ms}")
-    next.values.insert("proc_sorting", s.sort.clone())
+    next.values.insert("color_theme",s.theme_name.clone())
+    next.values.insert("net_auto","${s.net_auto}")
+    next.values.insert("net_sync","${s.net_sync}")
     next.values.insert("proc_reversed", "${s.reversed}")
     next.values.insert("proc_tree", "${s.tree}")
     next.values.insert("proc_per_core", "${s.per_core}")
@@ -270,6 +283,7 @@ priv fn config_changes(c: Config, s: Dashboard) -> Config {
     next.values.insert("io_mode", "${s.io_mode}")
     let prior = Dashboard {}
     apply_config(c, mut prior)
+    if prior.sort != s.sort { next.values.insert("proc_sorting", s.sort.clone()) }
     if s.show_cpu != prior.show_cpu || s.show_mem != prior.show_mem || s.show_net != prior.show_net
         || s.show_proc != prior.show_proc || s.show_gpu != prior.show_gpu || s.gpu_index != prior.gpu_index {
         let boxes = ""

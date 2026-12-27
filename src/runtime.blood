@@ -104,7 +104,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
 struct Screen {
     width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
     palette: Palette = Palette {}, tty: bool = false, mouse: bool = true, debug: bool = false,
-    settings: Config = Config {}
+    settings: Config = Config {}, theme_dir: str = "", lowcolor: bool = false
 }
 
 fn configure(mut s: Screen, c: Config, cli: Cli, root: str) needs { std.sys.Fs } {
@@ -112,40 +112,26 @@ fn configure(mut s: Screen, c: Config, cli: Cli, root: str) needs { std.sys.Fs }
     if cli.filter is .Some(text) { s.dashboard.filter = text.clone() }
     if cli.update is .Some(ms) { s.dashboard.update_ms = ms }
     if cli.preset is .Some(id) {
-        let presets = (c.values.lookup("presets") ?? "").split_whitespace()
-        let n = std.num.min(id,presets.len())
-        apply_preset(mut s.dashboard,n)
+        apply_preset(mut s.dashboard,id)
         s.dashboard.classic = true
-        if n > 0 {
-            let boxes = presets[n-1].split(",")
-            s.dashboard.show_cpu = false
-            s.dashboard.show_proc = false
-            s.dashboard.show_mem = false
-            s.dashboard.show_net = false
-            for box in boxes {
-                let name = box.split(":")[0].clone()
-                match name {
-                    "cpu" => { s.dashboard.show_cpu = true },
-                    "proc" => { s.dashboard.show_proc = true },
-                    "mem" => { s.dashboard.show_mem = true },
-                    "net" => { s.dashboard.show_net = true },
-                    _ => {
-                        s.dashboard.show_gpu = true
-                        s.dashboard.gpu_index = std.num.parse_u64(name.strip_prefix("gpu") ?? "") ?? 0
-                    },
-                }
-            }
-        }
     }
     s.tty = cli.tty.unwrap_or(c.values.lookup("force_tty") == .Some("true"))
     s.mouse = c.values.lookup("disable_mouse") != .Some("true")
     s.debug = cli.debug
-    let name = if s.tty { "TTY" } else { c.values.lookup("color_theme") ?? "Default" }
     let dir = if cli.themes.is_empty() && !root.is_empty() { "$root/bps/themes" } else { cli.themes.clone() }
-    s.palette = read_theme(name,dir,cli.low_color || c.values.lookup("truecolor") == .Some("false"))
+    s.lowcolor = cli.low_color || c.values.lookup("truecolor") == .Some("false")
+    s.dashboard.themes = theme_names(dir)
+    s.dashboard.themes.retain(|name: str| -> bool { !name.contains("\n") && !name.contains("\r") && !name.contains("\"") })
+    s.theme_dir = move dir
+    refresh_palette(mut s)
     if c.warnings.len() > 0 { s.dashboard.message = "Ignored invalid settings: ${c.warnings.len()}" }
-    else if cli.debug { s.dashboard.message = "Debug · ${theme_names(dir).len()} themes available" }
+    else if cli.debug { s.dashboard.message = "Debug · ${s.dashboard.themes.len()} themes available" }
     s.settings = c.clone()
+}
+
+fn refresh_palette(mut s: Screen) needs { std.sys.Fs } {
+    let name = if s.tty { "TTY" } else { s.dashboard.theme_name.clone() }
+    s.palette = read_theme(name,s.theme_dir,s.lowcolor)
 }
 
 fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
@@ -219,12 +205,14 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
                 if s.dashboard.prompt == "confirm" && !s.can_confirm && (key == "y" || key == "Y") { return .None }
                 s.can_confirm = false
                 let old_ms = s.dashboard.update_ms
+                let theme = s.dashboard.theme_name.clone()
                 if key == "ctrl_r" && s.dashboard.prompt.is_empty() {
                     if startup_config(cli,root) is .Some(reloaded) {
                         configure(mut s,reloaded,cli,root)
                         rebuild_rows(mut s.dashboard)
                     } else { s.dashboard.message = "Could not reload configuration" }
                 } else if dashboard_key(mut s.dashboard, key) { return .Quit }
+                if theme != s.dashboard.theme_name && key != "ctrl_r" { refresh_palette(mut s) }
                 if old_ms != s.dashboard.update_ms && actions.try_send(.Interval(s.dashboard.update_ms)).is_err() {
                     s.dashboard.update_ms = old_ms
                     s.dashboard.message = "Update queue full"
@@ -255,8 +243,10 @@ fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
             if s.dashboard.menu && y >= 1 && y <= 3 {
                 if s.dashboard.menu_index == y - 1 { return "enter" }
                 s.dashboard.menu_index = y - 1
-            } else if s.dashboard.options && y >= 1 && y <= 5 {
-                s.dashboard.option_index = y - 1
+            } else if s.dashboard.options && y >= 1 && y <= std.num.max(1u64,s.height.saturating_sub(3)) {
+                let index = option_start(s.dashboard.option_index,s.height) + y - 1
+                if index >= OPTION_COUNT { return "" }
+                s.dashboard.option_index = index
                 return if col.to_u64() < s.width / 2 { "left" } else { "right" }
             } else { return "escape" }
         }

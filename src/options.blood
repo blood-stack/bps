@@ -1,0 +1,26 @@
+namespace bps
+
+fn network_graph(s: Dashboard, upload: bool, width: u64) -> str {
+    let limit = if upload { s.net_upload } else { s.net_download }
+    let peak = std.num.max(1u64,limit).to_f64() * 131072.0
+    if s.net_auto {
+        peak = 10240.0
+        if !upload || s.net_sync { for n in s.rx_history { if n > peak { peak = n } } }
+        if upload || s.net_sync { for n in s.tx_history { if n > peak { peak = n } } }
+    }
+    let scaled: Vec<f64> = []
+    if upload { for n in s.tx_history { scaled.push(100.0 * n / peak) } }
+    else { for n in s.rx_history { scaled.push(100.0 * n / peak) } }
+    dash_graph(scaled,width)
+}
+
+fn network_total(s: Dashboard, upload: bool) -> str {
+    if s.iface >= s.snap.interfaces.len() { return "—" }
+    let now = s.snap.interfaces[s.iface]
+    let n = if upload { now.write_bytes } else { now.read_bytes }
+    if s.net_reset.lookup(now.name) is .Some(base) {
+        let offset = if upload { base.write_bytes } else { base.read_bytes }
+        if n >= offset { n -= offset }
+    }
+    dash_size(n)
+}
