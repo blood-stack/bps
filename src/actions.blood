@@ -1,0 +1,37 @@
+namespace bps
+
+pub struct PendingAction { pub targets: Vec<Process>, pub signal: i64, pub priority: i64 }
+
+@derive(Copy)
+pub struct ActionResult { pub sent: u64, pub skipped: u64, pub failed: u64 }
+
+pub fn freeze_action(rows: Vec<Process>, signal: i64, priority: i64) -> Option<PendingAction> {
+    if rows.len() == 0 || signal < 0 || signal > 64 { return .None }
+    if signal == 0 && (priority < -20 || priority > 19) { return .None }
+    let seen: Set<u64> = Set.new()
+    for p in rows {
+        if p.pid == 0 || !seen.insert(p.pid) || p.uid != rows[0].uid || p.name != rows[0].name {
+            return .None
+        }
+    }
+    .Some(PendingAction { targets: rows.clone(), signal, priority })
+}
+
+fn dispatch_targets(pending: PendingAction, apply: |Process, i64, i64| -> i64) -> ActionResult {
+    let result = ActionResult { sent: 0, skipped: 0, failed: 0 }
+    for target in pending.targets {
+        match apply(target, pending.signal, pending.priority) {
+            1 => { result.sent += 1 },
+            0 => { result.skipped += 1 },
+            _ => { result.failed += 1 },
+        }
+    }
+    result
+}
+
+pub fn confirm_action(move pending: PendingAction, confirmed: bool) -> ActionResult needs { std.sys.Fs, std.sys.Process } {
+    if !confirmed { return ActionResult { sent: 0, skipped: 0, failed: 0 } }
+    dispatch_targets(pending, |p: Process, signal: i64, priority: i64| -> i64 {
+        apply_target(p, signal, priority)
+    })
+}

@@ -1,0 +1,51 @@
+namespace bps
+
+priv fn action_fixture(pid: u64) -> Process {
+    Process {
+        pid, parent: 1, uid: 1000, start: 99, name: "fixture", command: "/tmp/fixture",
+        state: "S", threads: 1, ticks: 0, rss: 0, cpu: -1.0, nice: 0
+    }
+}
+
+test "freeze rejects invalid or mixed targets and invalid action ranges" {
+    let rows: Vec<Process> = [action_fixture(10)]
+    let other = action_fixture(11)
+    assert freeze_action([], 15, 0).is_none()
+    assert freeze_action([action_fixture(0)], 15, 0).is_none()
+    assert freeze_action([action_fixture(10), action_fixture(10)], 15, 0).is_none()
+    other.uid = 1001
+    assert freeze_action([action_fixture(10), other.clone()], 15, 0).is_none()
+    other.uid = 1000
+    other.name = "different"
+    assert freeze_action([action_fixture(10), other.clone()], 15, 0).is_none()
+    for sig in [-1i64, 65i64] { assert freeze_action(rows, sig, 0).is_none() }
+    for sig in [1i64, 64i64] { assert freeze_action(rows, sig, 0).is_some() }
+    for nice in [-21i64, 20i64] { assert freeze_action(rows, 0, nice).is_none() }
+    for nice in [-20i64, 19i64] { assert freeze_action(rows, 0, nice).is_some() }
+}
+
+test "cancel sends nothing and confirmation skips unavailable targets" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        let rows: Vec<Process> = [action_fixture(10)]
+        let .Some(pending) = freeze_action(rows, 15, 0) else { assert false; return }
+        rows.push(action_fixture(11))
+        assert pending.targets.len() == 1 && pending.targets[0].pid == 10
+        let canceled = confirm_action(move pending, false)
+        assert canceled.sent == 0 && canceled.skipped == 0 && canceled.failed == 0
+        let .Some(missing) = freeze_action(rows, 15, 0) else { assert false; return }
+        let skipped = confirm_action(move missing, true)
+        assert skipped.sent == 0 && skipped.skipped == 2 && skipped.failed == 0
+    }
+}
+
+test "partial results preserve failures and continue with remaining frozen targets" {
+    let rows: Vec<Process> = [action_fixture(10), action_fixture(11), action_fixture(12)]
+    let .Some(pending) = freeze_action(rows, 0, -5) else { assert false; return }
+    let result = dispatch_targets(pending, |p: Process, sig: i64, nice: i64| -> i64 {
+        if sig != 0 || nice != -5 { return -1 }
+        if p.pid == 10 { return -1 }
+        if p.pid == 11 { return 0 }
+        1
+    })
+    assert result.sent == 1 && result.skipped == 1 && result.failed == 1
+}
