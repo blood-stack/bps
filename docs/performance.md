@@ -52,3 +52,5 @@ The input latency difference is smaller than the sampling interval.
 | btop | `13ef2031016ba7600021797c391e1bd6c114874f2443e19064544b48767e515d` |
 
 The subsequent acceptance run used the pinned GPU-enabled 1.4.8+cf1da59 build and bps at 44b2697. One trial measured bps at 58.9 ms startup, 4.79% idle CPU, 6788 KiB RSS and 8.1 ms filter latency. btop measured 121.1 ms, 2.00%, 27476 KiB and 13.3 ms respectively. These are individual measurements.
+
+The final single trial with PCIe sampling enabled measured bps at 136.2 ms startup, 6.99% idle CPU, 6996 KiB RSS and 8.0 ms filter latency. The pinned btop measured 125.5 ms, 1.80%, 27496 KiB and 19.6 ms respectively.
