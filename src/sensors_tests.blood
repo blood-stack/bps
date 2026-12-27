@@ -1,0 +1,44 @@
+namespace bps
+
+test "Linux sensors convert units and tolerate missing devices" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let missing = read_sensors()
+        assert missing.temp.is_none() && missing.battery.is_none() && missing.load.len() == 0
+        for path in ["/proc", "/proc/spl", "/proc/spl/kstat", "/proc/spl/kstat/zfs", "/proc/spl/kstat/zfs/tank",
+            "/sys", "/sys/class", "/sys/class/hwmon", "/sys/class/hwmon/hwmon2",
+            "/sys/class/power_supply", "/sys/class/power_supply/BAT0"] { std.sys.Fs.create_dir(path)? }
+        std.sys.write_text("/proc/uptime", "900.25 1234.50")?
+        std.sys.write_text("/proc/loadavg", "0.53 1.23 2.56 2/300 450")?
+        std.sys.write_text("/proc/cpuinfo", "processor : 0\ncpu MHz\t: 4012.5\n")?
+        std.sys.write_text("/proc/spl/kstat/zfs/arcstats", "c_min 4 1024\nsize 4 98765\n")?
+        std.sys.write_text("/proc/spl/kstat/zfs/tank/objset-0x1", "dataset_name 7 tank/home\nnwritten 4 124\nnread 4 76\n")?
+        std.sys.write_text("/sys/class/hwmon/hwmon2/name", "k10temp\n")?
+        std.sys.write_text("/sys/class/hwmon/hwmon2/temp1_input", "58750")?
+        std.sys.write_text("/sys/class/power_supply/BAT0/type", "Battery\n")?
+        std.sys.write_text("/sys/class/power_supply/BAT0/capacity", "85")?
+        std.sys.write_text("/sys/class/power_supply/BAT0/status", "Charging\n")?
+        let s = read_sensors()
+        assert s.uptime == .Some(900.25) && s.load.len() == 3 && s.load[2] == 2.56
+        assert s.mhz == .Some(4012.5) && s.temp == .Some(58.75)
+        assert s.battery == .Some(85.0) && s.battery_status == "Charging"
+        assert s.arc == .Some(98765)
+        assert s.zfs.len() == 1 && s.zfs[0].name == "tank/home" && s.zfs[0].read_bytes == 76 && s.zfs[0].write_bytes == 124
+        std.sys.write_text("/sys/class/power_supply/BAT0/scope", "Device")?
+        std.sys.write_text("/proc/loadavg", "1 NaN -2")?
+        let invalid = read_sensors()
+        assert invalid.battery.is_none() && invalid.load.len() == 0
+    }
+}
+
+test "mount space preserves spaces and rejects malformed counters" {
+    let rows = parse_mounts("Type Size Used Avail Target\next4  100 20 70 /\nzfs 120 40 80 /tank/my  data\na 0 2 0 /skip\nb 30 x 1 /skip")
+    assert rows.len() == 2 && rows[0].total == 100 && rows[0].used == 20 && rows[0].free == 70
+    assert rows[1].kind == "zfs" && rows[1].path == "/tank/my  data"
+}
+
+test "live Linux uptime, load and local mounts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let s = read_sensors()
+        assert s.uptime.is_some() && s.load.len() == 3 && s.mounts.len() > 0
+    }
+}

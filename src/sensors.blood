@@ -1,0 +1,131 @@
+namespace bps
+
+pub struct Mount { pub path: str, pub kind: str, pub total: u64, pub used: u64, pub free: u64 }
+
+pub struct Sensors {
+    pub temp: Option<f64> = .None, pub mhz: Option<f64> = .None,
+    pub battery: Option<f64> = .None, pub battery_status: str = "",
+    pub uptime: Option<f64> = .None, pub load: Vec<f64> = [],
+    pub mounts: Vec<Mount> = [], pub arc: Option<u64> = .None, pub zfs: Vec<IoSample> = []
+}
+
+priv fn sensor_text(path: str) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(path) ?? "").trim()
+}
+
+priv fn sensor_number(text: str) -> Option<f64> {
+    let .Some(n) = (try std.num.parse_f64(text)).ok() else { return .None }
+    if n.is_finite() && n >= 0.0 { .Some(n) } else { .None }
+}
+
+priv fn cpu_mhz() -> Option<f64> needs { std.sys.Fs } {
+    let khz = sensor_text("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
+    if sensor_number(khz) is .Some(n) && n > 0.0 { return .Some(n / 1000.0) }
+    for line in sensor_text("/proc/cpuinfo").lines() {
+        if line.starts_with("cpu MHz") && (try std.text.split_once(line, ":")).ok() is .Some(pair) {
+            return sensor_number(pair.after.trim())
+        }
+    }
+    .None
+}
+
+priv fn cpu_temp() -> Option<f64> needs { std.sys.Fs } {
+    for root in ["/sys/class/hwmon", "/sys/class/thermal"] {
+        let entries = std.sys.Fs.list(root) ?? []
+        for entry in entries {
+            let path = std.path.join(root, entry.name)
+            let hw = entry.name.starts_with("hwmon")
+            let name = sensor_text(if hw { "$path/name" } else { "$path/type" })
+            if name != "coretemp" && name != "k10temp" && name != "zenpower"
+                && name != "x86_pkg_temp" && name != "cpu-thermal" { continue }
+            let value = sensor_text(if hw { "$path/temp1_input" } else { "$path/temp" })
+            if sensor_number(value) is .Some(t) && t <= 200000.0 { return .Some(t / 1000.0) }
+        }
+    }
+    .None
+}
+
+priv fn read_battery(mut s: Sensors) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/sys/class/power_supply") ?? []
+    for entry in entries {
+        let path = std.path.join("/sys/class/power_supply", entry.name)
+        let kind = sensor_text("$path/type")
+        if kind != "Battery" && kind != "UPS" { continue }
+        if sensor_text("$path/scope") == "Device" || sensor_text("$path/present") == "0" { continue }
+        if sensor_number(sensor_text("$path/capacity")) is .Some(n) && n <= 100.0 {
+            s.battery = .Some(n)
+            s.battery_status = sensor_text("$path/status")
+            return
+        }
+    }
+}
+
+fn parse_mounts(text: str) -> Vec<Mount> {
+    let rows: Vec<Mount> = []
+    for line in text.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() < 5 { continue }
+        let .Some(total) = (try std.num.parse_u64(fields[1])).ok() else { continue }
+        let .Some(used) = (try std.num.parse_u64(fields[2])).ok() else { continue }
+        let .Some(free) = (try std.num.parse_u64(fields[3])).ok() else { continue }
+        if total == 0 || used > total || free > total { continue }
+        let .Some(at) = (try line.find("/")).ok() else { continue }
+        rows.push(Mount { path: line[at..line.len].clone(), kind: fields[0].clone(), total, used, free })
+    }
+    rows
+}
+
+priv fn read_mounts() -> Vec<Mount> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/df")
+    for arg in ["-B1", "-l", "--output=fstype,size,used,avail,target"] { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 500_000_000)
+    let .Some(output) = (try std.sys.Process.run_status(cmd)).ok() else { return [] }
+    if output.timed_out { return [] }
+    parse_mounts(output.stdout)
+}
+
+priv fn read_zfs(mut s: Sensors) needs { std.sys.Fs } {
+    let root = "/proc/spl/kstat/zfs"
+    for line in sensor_text("$root/arcstats").lines() {
+        let f = line.split_whitespace()
+        if f.len() == 3 && f[0] == "size" { s.arc = (try std.num.parse_u64(f[2])).ok(); break }
+    }
+    let pools = std.sys.Fs.list(root) ?? []
+    for pool in pools {
+        if pool.kind != .Dir { continue }
+        let dir = std.path.join(root, pool.name)
+        let files = std.sys.Fs.list(dir) ?? []
+        for file in files {
+            if !file.name.starts_with("objset-") { continue }
+            let name = ""
+            let rd: Option<u64> = .None
+            let wr: Option<u64> = .None
+            for line in sensor_text(std.path.join(dir, file.name)).lines() {
+                let f = line.split_whitespace()
+                if f.len() != 3 { continue }
+                if f[0] == "dataset_name" { name = f[2].clone() }
+                if f[0] == "nread" { rd = (try std.num.parse_u64(f[2])).ok() }
+                if f[0] == "nwritten" { wr = (try std.num.parse_u64(f[2])).ok() }
+            }
+            if name != "" && rd is .Some(r) && wr is .Some(w) {
+                s.zfs.push(IoSample { name: move name, read_bytes: r, write_bytes: w })
+            }
+        }
+    }
+}
+
+pub fn read_sensors() -> Sensors needs { std.sys.Fs, std.sys.Process } {
+    let s = Sensors { temp: cpu_temp(), mhz: cpu_mhz(), mounts: read_mounts() }
+    let uptime = sensor_text("/proc/uptime").split_whitespace()
+    if uptime.len() > 0 { s.uptime = sensor_number(uptime[0]) }
+    let load = sensor_text("/proc/loadavg").split_whitespace()
+    if load.len() >= 3 {
+        for i in 0..3 {
+            let .Some(n) = sensor_number(load[i]) else { s.load.clear(); break }
+            s.load.push(n)
+        }
+    }
+    read_battery(mut s)
+    read_zfs(mut s)
+    s
+}
