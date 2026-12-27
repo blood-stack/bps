@@ -1,0 +1,134 @@
+namespace bps
+
+@derive(Copy, std.Eq)
+struct DetailQuery { pid: u64 = 0, start: u64 = 0, smaps: bool = false }
+
+struct PidDetail {
+    pid: u64, start: u64, rss: u64, parent: str = "",
+    elapsed: Option<u64> = .None, read: Option<u64> = .None, written: Option<u64> = .None
+}
+
+fn detail_query(s: Dashboard) -> DetailQuery {
+    if !s.details || s.selected >= s.rows.len() || s.rows[s.selected].members.len() == 0 { return DetailQuery {} }
+    let p = s.rows[s.selected].members[0]
+    DetailQuery { pid: p.pid, start: p.start, smaps: s.info_smaps }
+}
+
+fn parse_smaps(text: str) -> Option<u64> {
+    let total = 0u64
+    let seen = false
+    let lines = std.text.lines_views(text)
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("Rss:") { continue }
+        let fields = std.text.words_views(lines[i])
+        if fields.len() != 3 || fields[2] != "kB" { return .None }
+        let .Some(kib) = (try std.num.parse_u64(fields[1])).ok() else { return .None }
+        if kib > std.u64.MAX / 1024 - total { return .None }
+        total += kib
+        seen = true
+    }
+    if seen { .Some(total * 1024) } else { .None }
+}
+
+fn read_detail(query: DetailQuery, rows: Vec<Process>, uptime: Option<f64>) -> Option<PidDetail> needs { std.sys.Fs } {
+    if query.pid == 0 { return .None }
+    for p in rows {
+        if p.pid != query.pid || p.start != query.start { continue }
+        let pid = p.pid
+        let detail = PidDetail { pid, start: p.start, rss: p.rss }
+        for parent in rows {
+            if parent.pid == p.parent && parent.start <= p.start { detail.parent = parent.name.clone(); break }
+        }
+        let hz = aux_value(17)
+        if uptime is .Some(now) && hz > 0 { detail.elapsed = .Some(now.to_u64().saturating_sub(p.start / hz)) }
+        for line in (std.sys.Fs.read_text("/proc/$pid/io") ?? "").lines() {
+            let fields = line.split_whitespace()
+            if fields.len() != 2 { continue }
+            if fields[0] == "read_bytes:" { detail.read = (try std.num.parse_u64(fields[1])).ok() }
+            if fields[0] == "write_bytes:" { detail.written = (try std.num.parse_u64(fields[1])).ok() }
+        }
+        if query.smaps {
+            let maps = std.sys.Fs.read_text("/proc/$pid/smaps_rollup") ?? (std.sys.Fs.read_text("/proc/$pid/smaps") ?? "")
+            detail.rss = parse_smaps(maps).unwrap_or(p.rss)
+        }
+        if read_process(pid) is .Some(current) && same_process(p, current) { return .Some(move detail) }
+        return .None
+    }
+    .None
+}
+
+fn detail_history(mut s: Dashboard) {
+    let query = detail_query(s)
+    if query != s.detail_source {
+        s.detail_source = query
+        s.detail_cpu.clear()
+        s.detail_rss.clear()
+    }
+    if query.pid == 0 || s.paused { return }
+    let .Some(d) = s.snap.detail else { return }
+    if d.pid != query.pid || d.start != query.start { return }
+    s.detail_cpu.push(s.rows[s.selected].members[0].cpu)
+    s.detail_rss.push(d.rss.to_f64())
+    if s.detail_cpu.len() > 120 { s.detail_cpu.drop_front(1); s.detail_rss.drop_front(1) }
+}
+
+fn detail_height(s: Dashboard, height: u64) -> u64 {
+    if !s.details || height < 16 { 0 } else if height < 20 { 3 } else { 6 }
+}
+
+fn detail_lines(s: Dashboard, width: u64) -> Vec<str> {
+    let lines: Vec<str> = [" No selection", "", "", "", "", ""]
+    let q = detail_query(s)
+    if q.pid == 0 { return lines }
+    let p = s.rows[s.selected].members[0]
+    let parent = ""
+    let elapsed = "—"
+    let read = "—"
+    let written = "—"
+    let rss = p.rss
+    if s.snap.detail is .Some(d) && d.pid == p.pid && d.start == p.start {
+        parent = d.parent.clone()
+        if d.elapsed is .Some(t) { elapsed = "${t / 3600}h ${t / 60 % 60}m ${t % 60}s" }
+        if d.read is .Some(n) { read = dash_size(n) }
+        if d.written is .Some(n) { written = dash_size(n) }
+        rss = d.rss
+    }
+    lines[0] = " PID ${p.pid}  PPID ${p.parent} $parent  UID ${p.uid}  ${p.name}"
+    lines[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${dash_size(rss)}"
+    lines[2] = " ${p.command}"
+    lines[3] = " Elapsed $elapsed  Read $read  Write $written"
+    if q != s.detail_source { return lines }
+    let span = width.saturating_sub(24)
+    let peak = 1.0
+    for n in s.detail_rss { if n > peak { peak = n } }
+    let scaled: Vec<f64> = []
+    for n in s.detail_rss { scaled.push(100.0 * n / peak) }
+    lines[4] = " CPU ${dash_graph(s.detail_cpu, span)}  ${dash_percent(p.cpu)}"
+    lines[5] = " RSS ${dash_graph(scaled, span)}  ${dash_size(rss)}"
+    lines
+}
+
+@derive(Copy)
+struct TreeTotal { cpu: f64, rss: u64 }
+
+fn subtree_totals(nodes: Vec<TreeRow>, enabled: bool) -> Vec<TreeTotal> {
+    let totals: Vec<TreeTotal> = []
+    if !enabled { return totals }
+    let stack: Vec<u64> = []
+    for i in 0..nodes.len() {
+        let p = nodes[i].process
+        totals.push(TreeTotal { cpu: p.cpu, rss: p.rss })
+    }
+    for j in 0..nodes.len() {
+        let i = nodes.len() - j - 1
+        while stack.len() > 0 && nodes[stack[stack.len()-1]].depth > nodes[i].depth {
+            let .Some(k) = stack.try_pop() else { break }
+            let child = totals[k]
+            if nodes[k].process.state == "X" { continue }
+            totals[i].rss = totals[i].rss.saturating_add(child.rss)
+            if child.cpu >= 0.0 { totals[i].cpu = std.num.max(totals[i].cpu, 0.0) + child.cpu }
+        }
+        stack.push(i)
+    }
+    totals
+}

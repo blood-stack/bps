@@ -253,6 +253,10 @@ pub fn apply_config(c: Config, mut s: Dashboard) {
     s.net_upload = std.num.parse_u64(c.values.lookup("net_upload") ?? "") ?? 100
     s.net_download = std.num.parse_u64(c.values.lookup("net_download") ?? "") ?? 100
     s.reversed = c.values.lookup("proc_reversed") == .Some("true")
+    s.info_smaps = c.values.lookup("proc_info_smaps") == .Some("true")
+    s.filter_kernel = c.values.lookup("proc_filter_kernel") == .Some("true")
+    s.aggregate = c.values.lookup("proc_aggregate") == .Some("true")
+    s.follow_detailed = c.values.lookup("proc_follow_detailed") != .Some("false")
     s.tree = c.values.lookup("proc_tree") == .Some("true")
     s.per_core = c.values.lookup("proc_per_core") == .Some("true")
     s.mem_percent = c.values.lookup("proc_mem_bytes") == .Some("false")

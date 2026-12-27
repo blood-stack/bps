@@ -1,0 +1,65 @@
+namespace bps
+
+priv fn detail_proc(pid: u64, parent: u64) -> Process {
+    Process { pid, parent, name: "task$pid", uid: 42, start: 900, threads: 1, ticks: 20, rss: 4096,
+        cpu: 25.0, state: "S", nice: 0, command: "run $pid" }
+}
+
+test "detail sampler reads IO and optional smaps only for matching process identity" {
+    provide { std.sys.MemFs } {
+        for dir in ["/proc", "/proc/self", "/proc/12"] { std.sys.Fs.create_dir(dir)? }
+        std.sys.Fs.write("/proc/self/auxv", [6,0,0,0,0,0,0,0, 0,16,0,0,0,0,0,0, 17,0,0,0,0,0,0,0, 100,0,0,0,0,0,0,0])?
+        std.sys.write_text("/proc/12/stat", "12 (task12) S 7 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4")?
+        std.sys.write_text("/proc/12/status", "Uid: 42\n")?
+        std.sys.write_text("/proc/12/io", "read_bytes: 1024\nwrite_bytes: 4096\ncancelled_write_bytes: 8000\n")?
+        std.sys.write_text("/proc/12/smaps", "Rss: 14 kB\nPss: 2 kB\nRss: 6 kB\n")?
+        let rows: Vec<Process> = [detail_proc(12, 7), detail_proc(7, 1)]
+        let request = DetailQuery { pid: 12, start: 900 }
+        let .Some(d) = read_detail(request, rows, .Some(20.0)) else { assert false; return }
+        assert d.parent == "task7" && d.elapsed == .Some(11)
+        assert d.read == .Some(1024) && d.written == .Some(4096) && d.rss == 4096
+        request.smaps = true
+        let .Some(precise) = read_detail(request, rows, .Some(20.0)) else { assert false; return }
+        assert precise.rss == 20480
+        std.sys.write_text("/proc/12/status", "Uid: 66\n")?
+        assert read_detail(request, rows, .Some(20.0)).is_none()
+        assert parse_smaps("Rss: 18446744073709551615 kB").is_none()
+        assert parse_smaps("Rss: bad kB").is_none()
+    }
+}
+
+test "detail history resets across PID reuse and fits the classic process panel" {
+    let s = Dashboard { classic: true, details: true }
+    let p = detail_proc(12, 7)
+    let d = PidDetail { pid: 12, start: 900, parent: "worker", elapsed: .Some(11), read: .Some(1024), written: .Some(4096), rss: 4096 }
+    dashboard_update(mut s, Snapshot { processes: [p.clone()], detail: .Some(d.clone()) })
+    dashboard_update(mut s, Snapshot { processes: [p.clone()], detail: .Some(d.clone()) })
+    assert s.detail_cpu.len() == 2 && s.detail_rss.len() == 2
+    let text = std.text.join(classic(s, 120, 32), "\n")
+    assert text.contains("worker") && text.contains("11s") && text.contains("1 KiB") && text.contains("4 KiB")
+    p.start += 1
+    dashboard_update(mut s, Snapshot { processes: [move p], detail: .Some(move d) })
+    assert !s.details && s.detail_rss.len() == 0
+}
+
+test "configured kernel filter and subtree totals preserve single PID actions" {
+    let s = Dashboard { classic: true }
+    apply_config(parse_config("proc_filter_kernel = true\nproc_aggregate = true\nproc_info_smaps = true\nproc_tree = true\n"), mut s)
+    dashboard_update(mut s, Snapshot { processes: [detail_proc(2,0), detail_proc(4,2), detail_proc(10,1), detail_proc(11,10), detail_proc(12,11)] })
+    assert s.info_smaps && s.rows.len() == 3 && s.rows[0].members.len() == 1
+    assert s.rows[0].rss == 12288 && s.rows[0].cpu == 75.0 && s.rows[1].rss == 8192
+    let v = gpu_vendors("amd intel")
+    assert !v.nvidia && v.amd && v.intel
+}
+
+test "detail history does not cross manual selection changes" {
+    let s = Dashboard { classic: true, details: true }
+    let tasks: Vec<Process> = [detail_proc(12, 7), detail_proc(15, 7)]
+    dashboard_update(mut s, Snapshot { processes: tasks.clone() })
+    for i in 0..2 {
+        s.selected = i
+        let d = PidDetail { pid: s.rows[i].members[0].pid, start: 900, rss: 4096 }
+        dashboard_update(mut s, Snapshot { processes: tasks.clone(), detail: .Some(move d) })
+        assert s.detail_cpu.len() == 1
+    }
+}

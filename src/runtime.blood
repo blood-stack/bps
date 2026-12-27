@@ -1,6 +1,17 @@
 namespace bps
 
-enum Request { Apply { action: PendingAction }, Interval { ms: u64 } }
+@derive(Copy, std.Eq)
+struct Vendors { nvidia: bool, amd: bool, intel: bool }
+
+fn gpu_vendors(names: str) -> Vendors {
+    let words = names.split_whitespace()
+    Vendors { nvidia: words.contains("nvidia"), amd: words.contains("amd"), intel: words.contains("intel") }
+}
+
+enum Request {
+    Apply { action: PendingAction }, Interval { ms: u64 },
+    Inspect { detail: DetailQuery, vendors: Vendors }
+}
 
 enum Update { Sample { snap: Snapshot, ms: u64 }, Outcome { result: ActionResult } }
 
@@ -51,9 +62,11 @@ fn network_rate(before: Vec<IoSample>, after: Vec<IoSample>, seconds: f64) -> Op
     if found { .Some(rates) } else { .None }
 }
 
-fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker, initial_ms: u64)
+fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker, initial_ms: u64, initial_vendors: Vendors)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
     let interval = initial_ms
+    let query = DetailQuery {}
+    let vendors = initial_vendors
     let disks: Vec<IoSample> = []
     let cpu: Vec<CpuSample> = []
     let net: Vec<IoSample> = []
@@ -76,12 +89,14 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
         net = interfaces.clone()
         cpu = cores.clone()
         procs = update_cpu(procs, read_processes(), elapsed)
-        let gpus = read_nvidia()
-        for gpu in move read_amd() { gpus.push(move gpu) }
-        for gpu in move read_intel() { gpus.push(move gpu) }
+        let sensors = read_sensors()
+        let detail = read_detail(query, procs, sensors.uptime)
+        let gpus: Vec<GpuSample> = if vendors.nvidia { read_nvidia() } else { [] }
+        if vendors.amd { for gpu in move read_amd() { gpus.push(move gpu) } }
+        if vendors.intel { for gpu in move read_intel() { gpus.push(move gpu) } }
         let snap = Snapshot {
             cpu: usage, cpu_cores: move cores, memory: read_memory(), network,
-            processes: procs.clone(), disks: move devices, gpus: move gpus, sensors: read_sensors(),
+            processes: procs.clone(), disks: move devices, gpus: move gpus, sensors: move sensors, detail: move detail,
             disk_rates: move disk_rates, net_rates: move net_rates, core_usage: move core_usage, interfaces: move interfaces
         }
         let ms = std.sys.Clock.now().saturating_sub(now) / 1000000
@@ -89,6 +104,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
         let _ = wake.wake()
         let delay = (interval * 1000000).saturating_sub(std.sys.Clock.now().saturating_sub(now))
         match move actions.recv_timeout(delay) {
+            .Ok(.Inspect { detail, vendors: enabled }) => { query = detail; vendors = enabled },
             .Ok(.Interval(ms)) => { interval = ms },
             .Ok(.Apply(pending)) => {
                 let result = confirm_action(pending.clone(), true)
@@ -102,6 +118,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
 }
 
 struct Screen {
+    query: DetailQuery = DetailQuery {}, vendors: Vendors = Vendors { nvidia: true, amd: true, intel: true },
     dragging: bool = false, width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
     palette: Palette = Palette {}, tty: bool = false, mouse: bool = true, debug: bool = false,
     settings: Config = Config {}, theme_dir: str = "", lowcolor: bool = false
@@ -174,6 +191,8 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     let state = Screen {}
     configure(mut state,settings,cli,root)
     let initial_ms = state.dashboard.update_ms
+    let initial_vendors = gpu_vendors(settings.values.lookup("shown_gpus") ?? "")
+    state.vendors = initial_vendors
     let config = tui.RunConfig { title: "bps", mouse: state.mouse }
     let caps = terminal.caps_from_env()
     if state.tty { caps.color = .C16; caps.glyphs = .Ascii; caps.glyph_override = true }
@@ -192,8 +211,17 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     defer std.sync.Channel.release(move actions)
     let status = 1i32
     scope {
-        let worker = fork { collect_loop(out, actions, waker, initial_ms) }
-        status = tui.run(mut rt, mut state, config, wake, inbox, draw_dashboard, runtime_update,
+        let worker = fork { collect_loop(out, actions, waker, initial_ms, initial_vendors) }
+        status = tui.run(mut rt, mut state, config, wake, inbox,
+            { mut s, mut v =>
+                let detail = detail_query(s.dashboard)
+                let vendors = gpu_vendors(s.settings.values.lookup("shown_gpus") ?? "")
+                if (detail != s.query || vendors != s.vendors) && actions.try_send(.Inspect { detail, vendors }).is_ok() {
+                    s.query = detail
+                    s.vendors = vendors
+                }
+                draw_dashboard(mut s, mut v)
+            }, runtime_update,
             { mut s, ev, _ =>
                 if ev is .Mouse { kind, .. } && kind == terminal.MOUSE_MOVE { return .None }
                 let key = if ev is .Mouse { .. } { mouse_key(mut s,ev) } else { runtime_key(ev) }

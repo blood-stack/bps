@@ -20,7 +20,7 @@ priv fn classic_top(s: Dashboard, height: u64) -> u64 {
 pub fn classic_first_row(s: Dashboard, height: u64) -> u64 {
     let top = classic_top(s, height)
     if height < 12 { return top }
-    top + 2 + (if s.details && height >= 16 { 3 } else { 0 })
+    top + 2 + detail_height(s, height)
 }
 
 pub fn classic_page(s: Dashboard, height: u64) -> u64 {
@@ -230,15 +230,9 @@ priv fn pid_rows(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         if s.follow { title.push(" · Follow") }
         if !s.filter.is_empty() { title.push(" / ${s.filter}") }
         lines.push(dash_title(title, w))
-        if s.details && h >= 16 {
-            let detail: Vec<str> = [" No selection", "", ""]
-            if s.selected < s.rows.len() && s.rows[s.selected].members.len() > 0 {
-                let p = s.rows[s.selected].members[0]
-                detail[0] = " PID ${p.pid}  PPID ${p.parent}  UID ${p.uid}  ${p.name}"
-                detail[1] = " State ${p.state}  Nice ${p.nice}  Threads ${p.threads}  RSS ${dash_size(p.rss)}"
-                detail[2] = " ${p.command}"
-            }
-            for d in detail { lines.push(dash_box(d, w)) }
+        if detail_height(s,h) > 0 {
+            let detail = detail_lines(s,w)
+            for i in 0..detail_height(s,h) { lines.push(dash_box(detail[i], w)) }
         }
         lines.push(dash_columns(DashColumns { label: "   Program", owner: "User", id: "PID", cpu: "CPU", rss: "Memory" }, w))
     }
