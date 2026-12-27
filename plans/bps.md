@@ -148,7 +148,7 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | [x] | bootstrap | workspace, scripts, main → version | scripts/check | feat: bootstrap bps release build and version CLI |
 | [x] | parity-spec | docs/parity.md, fixtures → pinned inventory | scripts/parity | test: verify pinned parity inventory |
 | [x] | sampling | src/cpu, memory, io → counter deltas and snapshots | scripts/check | feat: implement sampling |
-| [ ] | processes | processes → PID snapshots and trees | blood test processes_tests.blood | feat: implement processes |
+| [x] | processes | processes → PID snapshots and trees | scripts/check | feat: implement processes |
 | [ ] | group-actions | groups → frozen targets and outcomes | blood test groups_tests.blood | feat: implement group-actions |
 | [ ] | gpu | gpu → optional device readings | blood test gpu_tests.blood | feat: implement gpu |
 | [ ] | dashboard | dashboard → compact frame and keys | blood test dashboard_tests.blood | feat: implement dashboard |
@@ -165,3 +165,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - Pinned btop reference lives in ignored `.ref/btop`. Blood source lives in sibling `../official/blood-code` at tag v0.0.25.
 - `scripts/parity` passed against the pinned checkout. Runtime coverage tracked in [matrix](../docs/parity.md).
 - 14 tests passed, including live procfs. Six unwired exports await dashboard and classic integration. Full lint required for acceptance.
+- 26 tests passed. Linux ELF64 little-endian auxv, literal filters, numeric UID and total-tick ranking. Regex, usernames and lifetime CPU remain open.
