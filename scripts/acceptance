@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/parity
+scripts/check
+tests/terminal
+tests/performance .ref/btop/bin/btop
+tests/differential .ref/btop/bin/btop --strict
