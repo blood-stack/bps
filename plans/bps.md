@@ -153,7 +153,7 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | [x] | gpu | gpu → optional device readings | scripts/check | feat: implement gpu |
 | [x] | dashboard | dashboard → compact frame and keys | scripts/check | feat: implement dashboard |
 | [x] | classic | classic → full frame and navigation | scripts/check | feat: implement classic |
-| [ ] | configuration | config → settings and CLI | blood test config_tests.blood | feat: implement configuration |
+| [x] | configuration | config → settings and CLI | scripts/check | feat: implement configuration |
 | [ ] | parity-gate | tests → differential and performance gates | scripts/acceptance | feat: implement parity-gate |
 | [ ] | cutover | install and managed i3 → verified fallback | scripts/install | feat: implement cutover |
 
@@ -170,3 +170,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - 43 tests passed. GTX 1070 matched live driver. AMD sysfs and Intel helper fixtures only. Missing vendor metrics remain unavailable.
 - 57 tests, zero lint findings, release and installation passed. tests/terminal passed after build completion. Mouse, classic and configuration pending.
 - 71 tests, clean lint, release and install passed. Verified suspend and resume in tmux. Classic is partial. See matrix for limitations.
+- 83 tests, clean lint, build, install, PTY passed. All settings parse. Runtime subset and five foreground roles. Pinned build failed on GCC 13, release comparison uses 1.4.8+87bb161.

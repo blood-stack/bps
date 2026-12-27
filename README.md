@@ -7,6 +7,11 @@ quit. Confirm actions with y. The [parity matrix](docs/parity.md) tracks gaps.
 Press v for classic panels and PID details. Use m for the menu, p for presets,
 1–5 for panels and Ctrl-Z to suspend. The sidebar needs 68 columns with PIDs.
 
+Use `bps --help` for flags and `bps --default-config` for defaults. bps reads
+`~/.config/bps/bps.conf` or imports btop settings read-only. Changed preferences
+save to the bps file on exit. Press Ctrl-R to reload. Mouse and terminal mode
+changes take effect on restart.
+
 ## Build and verify
 
 Use Blood 0.0.25 on Linux. Run `blood pkg fetch` for the locked terminal packages.
