@@ -1,0 +1,163 @@
+namespace bps
+
+// Foreground roles only. Backgrounds always inherit the terminal.
+@derive(Copy)
+pub struct Palette {
+    pub title: tui.Color = tui.Color.rgb(238, 238, 238),
+    pub graph: tui.Color = tui.Color.rgb(119, 202, 155),
+    pub selected: tui.Color = tui.Color.rgb(238, 238, 238),
+    pub warning: tui.Color = tui.Color.rgb(181, 64, 64),
+    pub text: tui.Color = tui.Color.rgb(204, 204, 204)
+}
+
+// Five foreground values extracted from btop 1.4.8 themes (Apache-2.0, data/themes/LICENSE).
+// Name, title, cpu_start, selected_fg, hi_fg, main_fg.
+priv fn pinned_themes() -> Vec<str> {
+    [
+        "HotPurpleTrafficLight #d1d1e0 #00ff00 #d1d1e0 #9933ff #d1d1e0",
+        "adapta #ff #00bcd4 #ff #90 #cfd8dc",
+        "adwaita-dark #deddda #62a0ea #ffffff #62a0ea #deddda",
+        "adwaita #2e3436 #1a5fb4 #ffffff #1a5fb4 #2e3436",
+        "ayu #BFBDB6 #DFBFFF #f8f8f2 #E6B450 #BFBDB6",
+        "dracula #f8f8f2 #bd93f9 #f8f8f2 #6272a4 #f8f8f2",
+        "dusklight #99FFFF #00D4FF #99FFFF #FF7F00 #99DFFF",
+        "elementarish #eee8d5 #859900 #eee8d5 #d1302c #eee8d5",
+        "everforest-dark-hard #d3c6aa #a7c080 #dbbc7f #e67e80 #d3c6aa",
+        "everforest-dark-medium #d3c6aa #a7c080 #dbbc7f #e67e80 #d3c6aa",
+        "everforest-light-medium #5c6a72 #8da101 #dfa000 #df69ba #5c6a72",
+        "flat-remix-light #272a34 #367bf0 #ff #90 #737680",
+        "flat-remix #ff #367bf0 #ff #90 #E6E6E6",
+        "flexoki-dark #FFFCF0 #3AA99F #FFFCF0 #DA702C #CECDC3",
+        "flexoki-light #100F0F #24837B #100F0F #BC5215 #343331",
+        "gotham #2aa889 #2aa889 #99d1ce #ffffff #99d1ce",
+        "greyscale #cc #50 #00 #90 #bb",
+        "gruvbox_dark #ebdbb2 #b8bb26 #fabd2f #d79921 #a89984",
+        "gruvbox_dark_v2 #EBDBB2 #8EC07C #D3869B #CC241D #EBDBB2",
+        "gruvbox_light #3c3836 #427b58 #8f3f71 #cc241d #3c3836",
+        "gruvbox_material_dark #d4be98 #a9b665 #282828 #ea6962 #d4be98",
+        "horizon #f8f8f2 #27D796 #f8f8f2 #B877DB #f8f8f2",
+        "kanagawa-dragon #c5c9c5 #87a987 #c4b28a #c4746e #c5c9c5",
+        "kanagawa-lotus #545464 #6E915F #43436c #C84053 #545464",
+        "kanagawa-wave #dcd7ba #98BB6C #dca561 #C34043 #dcd7ba",
+        "kyli0x #e8f6f5 #21d6c9 #e8f6f5 #21d6c9 #e8f6f5",
+        "matcha-dark-sea #F8F8F2 #33b165 #F8F8F2 #2eb398 #F8F8F2",
+        "monokai #F8F8F2 #A6E22E #F8F8F2 #F92672 #F8F8F2",
+        "night-owl #ffffff #22da6e #ffeb95 #addb67 #d6deeb",
+        "nord #8FBCBB #81A1C1 #ECEFF4 #5E81AC #D8DEE9",
+        "onedark #abb2bf #98c379 #abb2bf #61afef #abb2bf",
+        "orange #ffa500 #996300 #000000 #ffcc66 #ffa500",
+        "paper #00 #55 #00 #CC3E28 #00",
+        "phoenix-night #cfc9c2 #00ff00 #cfc9c2 #7dcfff #cfc9c2",
+        "solarized_dark #fdf6e3 #adc700 #d6a200 #b58900 #eee8d5",
+        "solarized_light #002b36 #adc700 #b58900 #b58900 #586e75",
+        "tokyo-night #cfc9c2 #9ece6a #cfc9c2 #7dcfff #cfc9c2",
+        "tokyo-storm #cfc9c2 #9ece6a #cfc9c2 #7dcfff #cfc9c2",
+        "tomorrow-night #c5c8c6 #b5bd68 #c5c8c6 #81beb7 #c5c8c6",
+        "twilight #DAD085 #8F9D6A #8B98AB #CF6A4C #A7A7A7",
+        "whiteout #10 #0b8e44 #ff #284d75 #30",
+    ]
+}
+
+priv fn theme_dirs(dir: str) -> Vec<str> {
+    [dir.clone(), "/usr/local/share/btop/themes", "/usr/share/btop/themes"]
+}
+
+pub fn theme_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = ["Default", "TTY"]
+    let files: Vec<str> = []
+    for row in pinned_themes() { files.push(row.split_whitespace()[0].clone()) }
+    for root in theme_dirs(dir) {
+        if root == "" { continue }
+        let entries = std.sys.Fs.list(root) ?? []
+        for entry in entries {
+            if entry.kind != .File { continue }
+            let .Some(name) = (try entry.name.strip_suffix(".theme")).ok() else { continue }
+            if name != "" && name != "Default" && name != "TTY" { files.push(move name) }
+        }
+    }
+    files.sort()
+    files.dedup()
+    for name in move files { names.push(move name) }
+    names
+}
+
+priv fn theme_color(raw: str, fallback: tui.Color) -> tui.Color {
+    if raw.starts_with("#") {
+        if raw.len != 3 && raw.len != 7 { return fallback }
+        if raw.starts_with("#+") { return fallback }
+        let .Some(n) = (try std.num.parse_u64_radix(raw[1..raw.len], 16)).ok() else { return fallback }
+        if raw.len == 3 { return tui.Color.rgb(n.to_u8(), n.to_u8(), n.to_u8()) }
+        return tui.Color.rgb((n >> 16).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8())
+    }
+    let parts = raw.split_whitespace()
+    if parts.len() != 3 { return fallback }
+    let .Some(r) = (try std.num.parse_u8(parts[0])).ok() else { return fallback }
+    let .Some(g) = (try std.num.parse_u8(parts[1])).ok() else { return fallback }
+    let .Some(b) = (try std.num.parse_u8(parts[2])).ok() else { return fallback }
+    tui.Color.rgb(r, g, b)
+}
+
+priv fn palette_file(text: str) -> Palette {
+    let p = Palette {}
+    for line in text.lines() {
+        let .Some(pair) = (try std.text.split_once(line, "=")).ok() else { continue }
+        let raw = pair.after.trim()
+        if raw.starts_with("\"") {
+            let .Some(value) = (try std.text.split_once(raw[1..raw.len], "\"")).ok() else { continue }
+            raw = value.before.clone()
+        }
+        match pair.before.trim() {
+            "theme[title]" => { p.title = theme_color(raw, p.title) },
+            "theme[cpu_start]" => { p.graph = theme_color(raw, p.graph) },
+            "theme[selected_fg]" => { p.selected = theme_color(raw, p.selected) },
+            "theme[hi_fg]" => { p.warning = theme_color(raw, p.warning) },
+            "theme[main_fg]" => { p.text = theme_color(raw, p.text) },
+            _ => {},
+        }
+    }
+    p
+}
+
+priv fn find_palette(name: str, dir: str) -> Palette needs { std.sys.Fs } {
+    let p = Palette {}
+    if name == "" || name == "Default" { return p }
+    for root in theme_dirs(dir) {
+        if root == "" { continue }
+        let .Some(bytes) = (try std.sys.Fs.read_regular_bounded("$root/$name.theme", 65536)).ok() else { continue }
+        if (try bytes.to_str()).ok() is .Some(text) { return palette_file(text) }
+    }
+    for row in pinned_themes() {
+        let f = row.split_whitespace()
+        if name == f[0] {
+            return Palette {
+                title: theme_color(f[1], p.title), graph: theme_color(f[2], p.graph),
+                selected: theme_color(f[3], p.selected), warning: theme_color(f[4], p.warning),
+                text: theme_color(f[5], p.text)
+            }
+        }
+    }
+    p
+}
+
+// Match btop's rounded grayscale ramp and six-level RGB cube.
+priv fn indexed(c: tui.Color) -> tui.Color {
+    let r = (c.raw >> 16) & 255
+    let g = (c.raw >> 8) & 255
+    let b = c.raw & 255
+    let gray = (r + 5) / 11
+    if gray == (g + 5) / 11 && gray == (b + 5) / 11 { return tui.Color.palette((232 + gray).to_u8()) }
+    tui.Color.palette((16 + (r + 25) / 51 * 36 + (g + 25) / 51 * 6 + (b + 25) / 51).to_u8())
+}
+
+pub fn read_theme(name: str, dir: str, lowcolor: bool) -> Palette needs { std.sys.Fs } {
+    if name == "TTY" {
+        return Palette { title: tui.Color.ansi(15), graph: tui.Color.ansi(10), selected: tui.Color.ansi(15),
+            warning: tui.Color.ansi(9), text: tui.Color.ansi(7) }
+    }
+    let file = name.clone()
+    if (try std.text.rsplit_once(name, "/")).ok() is .Some(pair) { file = pair.after.clone() }
+    let p = find_palette(file.strip_suffix(".theme") ?? file.clone(), dir)
+    if !lowcolor { return p }
+    Palette { title: indexed(p.title), graph: indexed(p.graph), selected: indexed(p.selected),
+        warning: indexed(p.warning), text: indexed(p.text) }
+}

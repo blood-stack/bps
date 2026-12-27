@@ -1,0 +1,46 @@
+namespace bps
+
+test "all 41 pinned palettes work without installed theme files" {
+    provide { std.sys.MemFs } {
+        let names = theme_names("")
+        assert names.len() == 43 && names[0] == "Default" && names[1] == "TTY"
+        assert names[2] == "HotPurpleTrafficLight" && names[42] == "whiteout"
+        for name in names {
+            let p = read_theme(name, "", false)
+            assert p.title != tui.COLOR_DEFAULT && p.graph != tui.COLOR_DEFAULT
+        }
+        assert read_theme("nord", "", false).title == tui.Color.rgb(143, 188, 187)
+        assert read_theme("/legacy/whiteout.theme", "", false).text == tui.Color.rgb(48, 48, 48)
+        assert read_theme("missing", "", false).text == tui.Color.rgb(204, 204, 204)
+        assert read_theme("TTY", "", true).graph == tui.Color.ansi(10)
+    }
+}
+
+test "custom theme takes priority and invalid overrides preserve defaults" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/themes")?
+        std.sys.write_text("/themes/nord.theme", "theme[main_bg]=\"#abcdef\"\ntheme[title] = \"#AA\"\ntheme[cpu_start]=\"255 0 0\"\ntheme[main_fg]=\"256 3 4\"\ntheme[selected_fg]=\"#1122GG\"\ntheme[hi_fg]=\"#FF00ab\"")?
+        std.sys.write_text("/themes/new.theme", "theme[title]=\"#ff\"")?
+        std.sys.write_text("/themes/skip.txt", "")?
+        assert theme_names("/themes").len() == 44
+        let p = read_theme("nord.theme", "/themes", false)
+        assert p.title == tui.Color.rgb(170, 170, 170)
+        assert p.graph == tui.Color.rgb(255, 0, 0)
+        assert p.text == tui.Color.rgb(204, 204, 204)
+        assert p.selected == tui.Color.rgb(238, 238, 238)
+        assert p.warning == tui.Color.rgb(255, 0, 171)
+        let indexed = read_theme("nord", "/themes", true)
+        assert indexed.graph == tui.Color.palette(196) && indexed.title == tui.Color.palette(247)
+    }
+}
+
+test "unquoted and commented colors work while oversized files fall back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/themes")?
+        std.sys.write_text("/themes/local.theme", "theme[title]=#ab\ntheme[hi_fg]=\"#112233\"  # note")?
+        let p = read_theme("local", "/themes", false)
+        assert p.title == tui.Color.rgb(171, 171, 171) && p.warning == tui.Color.rgb(17, 34, 51)
+        std.sys.write_text("/themes/local.theme", std.text.concat("theme[title]=\"#ab\"\n", std.text.repeat(" ", 65536)))?
+        assert read_theme("local", "/themes", false).title == tui.Color.rgb(238, 238, 238)
+    }
+}
