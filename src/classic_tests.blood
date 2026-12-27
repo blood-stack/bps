@@ -82,3 +82,50 @@ test "classic uses the selected interface, process CPU mode and disk rates" {
     s.per_core = true
     assert classic(s,120,32)[classic_first_row(s,32)].contains("50%")
 }
+
+test "classic CPU height follows btop across terminal sizes and keeps controls aligned" {
+    let s = Dashboard { classic: true, show_gpu: false }
+    for _ in 0..12 { s.snap.core_usage.push(.Some(75.0)) }
+    s.snap.cpu = .Some(88.0)
+    s.snap.sensors = Sensors { mhz: .Some(4200.0), load: [1.5, 2.5, 3.5] }
+    s.cpu_history = [0.0, 50.0, 100.0]
+    for size in [(25u64,8u64), (32u64,11u64), (40u64,13u64), (50u64,16u64)] {
+        let lines = classic(s,120,size.0)
+        assert lines[size.1].contains("Processes")
+        assert classic_first_row(s,size.0) == size.1 + 2
+        assert classic_page(s,size.0) == size.0 - size.1 - 4
+        let panel = ""
+        let graph_rows = 0u64
+        for i in 0..size.1 {
+            panel.push(lines[i])
+            if lines[i].contains("█") { graph_rows += 1 }
+        }
+        for i in 0..12 { assert panel.contains("C$i ") }
+        assert panel.contains("4.2 GHz") && panel.contains("Load") && panel.contains("3.5")
+        assert graph_rows >= 3
+    }
+}
+
+test "GPU remains visible beside 32 logical CPU readings" {
+    let s = Dashboard { classic: true }
+    for _ in 0..32 { s.snap.core_usage.push(.Some(99.0)) }
+    s.snap.gpus.push(GpuSample { name: "testGPU", usage: .Some(70.0), used: .None, total: .None,
+        temp: .Some(43.0), power: .None, core_mhz: .None, memory_mhz: .None, fan: .None })
+    let lines = classic(s,120,32)
+    let panel = ""
+    for i in 0..11 { panel.push(lines[i]); assert lines[i].str_width() == 120 }
+    assert panel.contains("testGPU") && panel.contains("70%") && panel.contains("43°C")
+    for i in 0..32 { assert panel.contains("C$i ") }
+}
+
+test "classic shows owner name and traffic totals since reset" {
+    let s = Dashboard { classic: true }
+    let .Some(p) = parse_process("125 (child) S 7 0 0 0 -1 0 0 0 0 0 10 1 0 0 20 0 1 0 900 99999 4", "Uid: 1000", "", 4096) else { assert false; return }
+    p.user = "worker"
+    s.rows.push(TaskRow { name: "child", members: [p], cpu: 1.0, rss: 16384 })
+    s.snap.interfaces = [IoSample { name: "eth0", read_bytes: 4096, write_bytes: 8192 }]
+    s.net_reset.insert("eth0",IoSample { name: "eth0", read_bytes: 1024, write_bytes: 1024 })
+    let text = ""
+    for line in classic(s,120,32) { text.push(line) }
+    assert text.contains("worker") && text.contains("3 KiB") && text.contains("7 KiB")
+}

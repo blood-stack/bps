@@ -11,7 +11,10 @@ fn cpu_label(snap: Snapshot) -> str {
 
 priv fn classic_top(s: Dashboard, height: u64) -> u64 {
     if height < 12 { return if height > 1 { 1 } else { 0 } }
-    if s.show_cpu || s.show_gpu { 6 } else { 0 }
+    if !s.show_cpu { return if s.show_gpu { 6 } else { 0 } }
+    if !s.show_mem && !s.show_net && !s.show_proc { return height - 1 }
+    // btop assigns 32% to CPU, rounded up, with a minimum of eight rows.
+    std.num.min(height - 5, std.num.max(8u64, (height * 32 + 99) / 100))
 }
 
 pub fn classic_first_row(s: Dashboard, height: u64) -> u64 {
@@ -46,7 +49,20 @@ fn classic_menu(s: Dashboard, width: u64, height: u64) -> Vec<str> {
     lines
 }
 
-priv fn cpu_panel(s: Dashboard, w: u64) -> Vec<str> {
+priv fn history_row(values: Vec<f64>, width: u64, rows: u64, y: u64) -> str {
+    let text = std.text.repeat(" ", width.saturating_sub(values.len()))
+    let bars: Vec<str> = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    for i in values.len().saturating_sub(width)..values.len() {
+        let value = values[i]
+        if value < 0.0 || !value.is_finite() { text.push(" "); continue }
+        let units = (std.num.min(value, 100.0) * rows.to_f64() * 0.08).to_u64()
+        let level = std.num.max(1u64,units).saturating_sub((rows - 1 - y) * 8)
+        text.push(bars[std.num.min(level,8u64)])
+    }
+    text
+}
+
+priv fn cpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
     let title = "CPU"
     let sensors = s.snap.sensors
     if sensors.uptime is .Some(seconds) {
@@ -54,29 +70,47 @@ priv fn cpu_panel(s: Dashboard, w: u64) -> Vec<str> {
         title.push(" · Up ${minutes / 60}h ${minutes % 60}m")
     }
     if sensors.battery is .Some(bat) { title.push(" · ${dash_percent(bat)} ${sensors.battery_status}") }
-    let info = cpu_label(s.snap)
-    if sensors.load.len() > 0 {
-        info.push("  Load")
-        for n in sensors.load { info.push(" ${dash_decimal(n)}") }
-    }
-    let lines: Vec<str> = [dash_title(title, w), dash_meter(dash_percent(s.snap.cpu ?? -1.0), s.cpu_history, w), dash_box(info, w)]
-    let cols = std.num.max(1u64, w.saturating_sub(2) / 10)
-    for j in 0..2 {
+    let load = " Load"
+    for n in sensors.load { load.push(" ${dash_decimal(n)}") }
+    if sensors.load.len() == 0 { load.push(" —") }
+    let count = s.snap.core_usage.len()
+    let capacity = h - 4
+    let cols = std.num.max(1u64,(count + capacity - 1) / capacity)
+    let rows = (count + cols - 1) / cols
+    let inside = w.saturating_sub(2)
+    let stats = std.num.min(inside,std.num.max(inside / 2, std.num.max(29u64,cols * 10)))
+    let chart = inside - stats
+    let cell = std.num.max(9u64, stats / cols)
+    let lines: Vec<str> = [dash_title(title,w)]
+    for y in 0..h - 2 {
         let text = ""
-        for i in j * cols..(j + 1) * cols {
-            if i >= s.snap.core_usage.len() { break }
-            let value = s.snap.core_usage[i] ?? -1.0
-            let usage = if value < 0.0 { "—" } else { "${(value + 0.5).to_u64()}%" }
-            let id = if i + 1 < s.snap.cpu_cores.len() { s.snap.cpu_cores[i+1].name.replace("cpu", "") } else { "$i" }
-            text.push(dash_fit(" C$id $usage", 10))
+        if y == 0 { text = " ${dash_percent(s.snap.cpu ?? -1.0)} ${cpu_label(s.snap)}" }
+        else if y == h - 3 { text = load.clone() }
+        else if y <= rows {
+            for col in 0..cols {
+                let i = col * rows + y - 1
+                if i >= count { break }
+                let value = s.snap.core_usage[i] ?? -1.0
+                let usage = if value < 0.0 { "—" } else { "${(value + 0.5).to_u64()}%" }
+                let id = if i + 1 < s.snap.cpu_cores.len() { s.snap.cpu_cores[i+1].name.replace("cpu", "") } else { "$i" }
+                let label = " C$id $usage"
+                let meter = ""
+                if cell >= 14 && value >= 0.0 {
+                    let size = cell - 10
+                    let filled = (std.num.min(value,100.0) * size.to_f64() / 100.0).to_u64()
+                    meter = "${std.text.repeat("■",filled)}${std.text.repeat("·",size.saturating_sub(filled))}"
+                }
+                text.push(dash_fit("${dash_fit(label,9)}$meter",cell))
+            }
         }
-        lines.push(dash_box(text, w))
+        let graph = history_row(s.cpu_history,chart,h-2,y)
+        lines.push(dash_box("$graph$text",w))
     }
     lines.push(dash_bottom(w))
     lines
 }
 
-priv fn gpu_panel(s: Dashboard, w: u64) -> Vec<str> {
+priv fn gpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
     let title = "GPU"
     let usage = "—"
     let memory = " VRAM —"
@@ -94,7 +128,17 @@ priv fn gpu_panel(s: Dashboard, w: u64) -> Vec<str> {
         if gpu.core_mhz is .Some(c) { clocks = " Core ${dash_decimal(c)} MHz" }
         if gpu.memory_mhz is .Some(m) { clocks.push("  Memory ${dash_decimal(m)} MHz") }
     }
-    [dash_title(title,w), dash_meter(usage,s.gpu_history,w), dash_box(memory,w), dash_box(sensors,w), dash_box(clocks,w), dash_bottom(w)]
+    let lines: Vec<str> = [dash_title(title,w)]
+    for y in 0..h-5 {
+        let label = if y == 0 { usage.clone() } else { "" }
+        let graph = history_row(s.gpu_history,w.saturating_sub(12),h-5,y)
+        lines.push(dash_box(" ${dash_fit(label,7)} $graph",w))
+    }
+    lines.push(dash_box(memory,w))
+    lines.push(dash_box(sensors,w))
+    lines.push(dash_box(clocks,w))
+    lines.push(dash_bottom(w))
+    lines
 }
 
 priv fn rate_label(r: IoRates) -> str {
@@ -135,14 +179,6 @@ priv fn memory_labels(s: Dashboard, limit: u64) -> Vec<str> {
     labels
 }
 
-priv fn rate_graph(samples: Vec<f64>, w: u64) -> str {
-    let peak = 1.0
-    for n in samples { if n > peak { peak = n } }
-    let scaled: Vec<f64> = []
-    for n in samples { scaled.push(100.0 * n / peak) }
-    dash_graph(scaled, w)
-}
-
 priv fn sidebar(s: Dashboard, w: u64, h: u64) -> Vec<str> {
     let lines: Vec<str> = []
     let network = if !s.show_net { 0u64 } else if !s.show_mem { h } else { std.num.min(6u64, h / 2) }
@@ -167,10 +203,10 @@ priv fn sidebar(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         let up = if rate is .Some(r) { dash_size(r.write_per_sec.to_u64()) } else { "—" }
         for i in 0..network.saturating_sub(2) {
             let row = match i {
-                0 => " ↓ $down/s",
-                1 => " ↓ ${rate_graph(s.rx_history,w.saturating_sub(6))}",
-                2 => " ↑ $up/s",
-                3 => " ↑ ${rate_graph(s.tx_history,w.saturating_sub(6))}",
+                0 => " ↓ $down/s  Total ${network_total(s,false)}",
+                1 => " ↓ ${network_graph(s,false,w.saturating_sub(6))}",
+                2 => " ↑ $up/s  Total ${network_total(s,true)}",
+                3 => " ↑ ${network_graph(s,true,w.saturating_sub(6))}",
                 _ => "",
             }
             lines.push(dash_box(row, w))
@@ -200,7 +236,7 @@ priv fn pid_rows(s: Dashboard, w: u64, h: u64) -> Vec<str> {
             }
             for d in detail { lines.push(dash_box(d, w)) }
         }
-        lines.push(dash_columns(DashColumns { label: "   Program", owner: "UID", id: "PID", cpu: "CPU", rss: "Memory" }, w))
+        lines.push(dash_columns(DashColumns { label: "   Program", owner: "User", id: "PID", cpu: "CPU", rss: "Memory" }, w))
     }
     for i in 0..classic_page(s,h) {
         let idx = i + s.scroll
@@ -219,7 +255,7 @@ priv fn pid_rows(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         let owner = ""
         let pid = ""
         if row.members.len() > 0 {
-            owner = "${row.members[0].uid}"
+            owner = if row.members[0].user.is_empty() { "${row.members[0].uid}" } else { row.members[0].user.clone() }
             pid = "${row.members[0].pid}"
         }
         let cores = s.snap.cpu_cores.len().saturating_sub(1)
@@ -234,10 +270,10 @@ pub fn classic(s: Dashboard, width: u64, height: u64) -> Vec<str> {
     let lines: Vec<str> = []
     if height == 0 { return lines }
     let top = classic_top(s, height)
-    if top == 6 {
+    if top >= 6 {
         let left = if !s.show_cpu { 0u64 } else if !s.show_gpu { width } else { width * 3 / 5 }
-        let cpu = cpu_panel(s, left)
-        let gpu = gpu_panel(s, width - left)
+        let cpu = cpu_panel(s, left, top)
+        let gpu = gpu_panel(s, width - left, top)
         for i in 0..top { lines.push("${cpu[i]}${gpu[i]}") }
     } else if top == 1 { lines.push(dash_fit(" Processes · ${s.sort}", width)) }
     let body = height - top - 1
