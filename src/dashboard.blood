@@ -146,7 +146,8 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
             " 1–4  Panels    5–0  GPU    m  Menu    p P  Presets    o  Options",
             " n b  Interface    d  Disks    i  I/O    + -  Refresh interval",
             " c  Per-core CPU    %  Memory percent    u  Pause    F  Follow",
-            " t  SIGTERM    k  SIGKILL    s  Signal    N  Priority",
+            if s.vim_keys { " t  SIGTERM    K  SIGKILL    s  Signal    N  Priority    hjkl  Move/sort    g/G  Ends" }
+            else { " t  SIGTERM    k  SIGKILL    s  Signal    N  Priority" },
             " y  Confirm    n  Cancel    Esc  Back    q  Quit    Any key closes help"
         ]
         for i in 0..height {

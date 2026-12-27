@@ -102,3 +102,31 @@ test "network autoscale keeps a 10 KiB floor on quiet links" {
     let s = Dashboard { rx_history:[5120.0] }
     assert network_graph(s,false,1) == "▅"
 }
+
+test "Vim navigation reserves lowercase k and h and preserves literal filter text" {
+    let s = Dashboard {}
+    apply_config(parse_config("classic = true\nvim_keys = true"),mut s)
+    let rows: Vec<Process> = []
+    for i in 1..10 { rows.push(key_process(i,"x",i.to_f64())) }
+    dashboard_update(mut s,Snapshot { processes:move rows })
+    assert !dashboard_key(mut s,"j") && s.selected == 1
+    assert !dashboard_key(mut s,"k") && s.selected == 0 && s.prompt == ""
+    assert !dashboard_key(mut s,"G") && s.selected == 8
+    assert !dashboard_key(mut s,"g") && s.selected == 0
+    let before = s.sort.clone()
+    assert !dashboard_key(mut s,"h") && s.sort != before && !s.help
+    assert !dashboard_key(mut s,"l") && s.sort == before
+    assert !dashboard_key(mut s,"H") && s.help
+    for key in ["escape","/","j","k","G","K"] { assert !dashboard_key(mut s,key) }
+    assert s.input == "jkGK"
+    for key in ["escape","K"] { assert !dashboard_key(mut s,key) }
+    assert s.pending is .Some(a) && a.signal == 9
+}
+
+test "unrendered process rows cannot start an action" {
+    let s = Dashboard { classic:true }
+    dashboard_update(mut s, Snapshot { processes:[key_process(12,"x",0.0)] })
+    dashboard_page(mut s,0)
+    for key in ["t","k","s","N","enter"] { assert !dashboard_key(mut s,key) }
+    assert s.prompt.is_empty() && s.pending.is_none() && !s.details
+}

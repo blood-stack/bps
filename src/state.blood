@@ -15,7 +15,7 @@ pub struct TaskRow {
 }
 
 pub struct Dashboard {
-    pub theme_name: str = "Default", pub themes: Vec<str> = [],
+    pub vim_keys: bool = false, pub theme_name: str = "Default", pub themes: Vec<str> = [],
     pub presets: str = DEFAULT_PRESETS, pub disable_presets: str = "Off",
     pub net_auto: bool = true, pub net_sync: bool = true, pub net_reset: Map<str,IoSample> = Map.new(),
     pub net_upload: u64 = 100, pub net_download: u64 = 100,
@@ -41,13 +41,14 @@ pub fn take_action(mut s: Dashboard) -> Option<PendingAction> { s.dispatch.take(
 
 priv fn clamp_selection(mut s: Dashboard) {
     s.selected = std.num.min(s.selected, s.rows.len().saturating_sub(1))
+    if s.page == 0 { return }
     s.scroll = std.num.min(s.scroll, s.selected)
     s.scroll = std.num.max(s.scroll, (s.selected + 1).saturating_sub(s.page))
     s.scroll = std.num.min(s.scroll, s.rows.len().saturating_sub(s.page))
 }
 
 pub fn dashboard_page(mut s: Dashboard, page: u64) {
-    s.page = std.num.max(page, 1)
+    s.page = page
     clamp_selection(mut s)
 }
 
@@ -187,9 +188,36 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
     s.message = ""
     if s.prompt != "" { prompt_key(mut s,key); return false }
     if s.help { s.help = false; return false }
+    if s.vim_keys {
+        match key {
+            "h" => { return mapped_key(mut s,"left") },
+            "l" => { return mapped_key(mut s,"right") },
+            "j" => { return mapped_key(mut s,"down") },
+            "k" => { return mapped_key(mut s,"up") },
+            "g" => { return mapped_key(mut s,"home") },
+            "G" => { return mapped_key(mut s,"end") },
+            "H" => { return mapped_key(mut s,"h") },
+            "K" => { return mapped_key(mut s,"k") },
+            _ => {},
+        }
+    }
+    mapped_key(mut s,key)
+}
+
+fn scroll_list(mut s: Dashboard, start: u64) {
+    if s.page == 0 || s.rows.is_empty() { return }
+    let offset = s.selected.saturating_sub(s.scroll)
+    s.scroll = std.num.min(start,s.rows.len().saturating_sub(s.page))
+    s.selected = std.num.min(s.scroll + offset,s.rows.len() - 1)
+    s.follow = false
+}
+
+priv fn mapped_key(mut s: Dashboard, key: str) -> bool {
     if s.menu || s.options { return menu_key(mut s,key) }
     if key == "q" { return true }
-    if s.tree && s.selected < s.rows.len() && (key == " " || key == "+" || key == "-" || key == "=" || key == "E" || key == "C") {
+    let visible = (!s.classic || s.show_proc) && s.selected >= s.scroll && s.selected - s.scroll < s.page && s.selected < s.rows.len()
+    if !visible && (key == "enter" || key == "F" || key == "t" || key == "k" || key == "s" || key == "N") { return false }
+    if s.tree && visible && (key == " " || key == "+" || key == "-" || key == "=" || key == "E" || key == "C") {
         let p = s.rows[s.selected].members[0]
         let id = "${p.pid}:${p.start}"
         if key == "E" {
@@ -238,10 +266,8 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
         }
     } else {
         if key == "mouse_scroll_down" || key == "mouse_scroll_up" {
-            let down = key == "mouse_scroll_down"
-            s.scroll = if down { std.num.min(s.scroll + 3,s.rows.len().saturating_sub(s.page)) } else { s.scroll.saturating_sub(3) }
-            s.selected = std.num.max(s.scroll,std.num.min(s.selected,s.scroll + s.page - 1))
-            s.follow = false
+            let start = if key == "mouse_scroll_down" { s.scroll + 3 } else { s.scroll.saturating_sub(3) }
+            scroll_list(mut s,start)
             return false
         }
         s.follow = false

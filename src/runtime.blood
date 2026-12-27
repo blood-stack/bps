@@ -102,7 +102,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
 }
 
 struct Screen {
-    width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
+    dragging: bool = false, width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
     palette: Palette = Palette {}, tty: bool = false, mouse: bool = true, debug: bool = false,
     settings: Config = Config {}, theme_dir: str = "", lowcolor: bool = false
 }
@@ -143,6 +143,7 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     dashboard_page(mut s.dashboard, page)
     s.can_confirm = width >= 32 && height > 0 && s.dashboard.pending.is_some()
     let lines = dashboard(s.dashboard, width, height)
+    if has_scrollbar(s) { draw_scrollbar(s,mut lines) } else { s.dragging = false }
     v.col(tui.Box {}) { mut col =>
         for i in 0..lines.len() {
             let selected = lines[i].starts_with("│❯")
@@ -194,6 +195,7 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
         let worker = fork { collect_loop(out, actions, waker, initial_ms) }
         status = tui.run(mut rt, mut state, config, wake, inbox, draw_dashboard, runtime_update,
             { mut s, ev, _ =>
+                if ev is .Mouse { kind, .. } && kind == terminal.MOUSE_MOVE { return .None }
                 let key = if ev is .Mouse { .. } { mouse_key(mut s,ev) } else { runtime_key(ev) }
                 if key == "ctrl_c" { return .Quit }
                 if key == "ctrl_z" {
@@ -233,9 +235,34 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     0u8
 }
 
+priv fn has_scrollbar(s: Screen) -> bool {
+    let d = s.dashboard
+    d.classic && d.show_proc && !d.menu && !d.options && !d.help && s.height >= 12 &&
+        s.width >= 6 && d.page > 1 && d.rows.len() > d.page
+}
+
+priv fn scroll_thumb(d: Dashboard) -> u64 {
+    let extent = d.rows.len() - d.page
+    (d.scroll * (d.page - 1) + extent / 2) / extent
+}
+
+priv fn draw_scrollbar(s: Screen, mut lines: Vec<str>) {
+    let first = classic_first_row(s.dashboard,s.height)
+    let thumb = first + scroll_thumb(s.dashboard)
+    let bottom = first + s.dashboard.page
+    for y in [first-1,thumb,bottom] {
+        let icon = if y == thumb { "█│" } else if y == bottom { "▼╯" } else { "▲│" }
+        let line = dash_fit(lines[y],s.width - 2)
+        line.push(icon)
+        lines[y] = move line
+    }
+}
+
 fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
     let .Mouse { kind, button, col, row, .. } = ev else { return "" }
+    if kind != terminal.MOUSE_DRAG { s.dragging = false }
     let y = row.to_u64()
+    if !s.mouse || y >= s.height || col.to_u64() >= s.width { return "" }
     let click = kind == terminal.MOUSE_PRESS && button == 0
     if s.dashboard.prompt != "" || s.dashboard.help { return if click { "escape" } else { "" } }
     if s.dashboard.menu || s.dashboard.options {
@@ -253,10 +280,33 @@ fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
     } else {
         let first = if s.dashboard.classic { classic_first_row(s.dashboard,s.height) } else if s.height >= 10 { 7u64 } else { 1u64 }
         if s.dashboard.classic && (!s.dashboard.show_proc || (s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) && col.to_u64() < s.width / 3)) { return "" }
+        if has_scrollbar(s) && button == 0 && ((click && col.to_u64() >= s.width - 2) || (kind == terminal.MOUSE_DRAG && s.dragging)) {
+            let page = s.dashboard.page
+            if click && y == first - 1 {
+                let start = s.dashboard.scroll.saturating_sub(page)
+                scroll_list(mut s.dashboard,start)
+            } else if click && y == first + page {
+                let start = s.dashboard.scroll + page
+                scroll_list(mut s.dashboard,start)
+            } else if click && y == first + scroll_thumb(s.dashboard) {
+                s.dragging = true
+            } else if s.dragging || (y >= first && y < first + page) {
+                let track = page - 1
+                let pos = std.num.min(track,y.saturating_sub(first))
+                let start = (pos * (s.dashboard.rows.len() - page) + track / 2) / track
+                scroll_list(mut s.dashboard,start)
+            }
+            return ""
+        }
         if y < first || y >= first + s.dashboard.page { return "" }
         let index = s.dashboard.scroll + y - first
         if click && index < s.dashboard.rows.len() {
-            if index == s.dashboard.selected { return "enter" }
+            if index == s.dashboard.selected {
+                let side = if s.dashboard.classic && s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) { s.width / 3 } else { 0u64 }
+                let indent = side + 1 + s.dashboard.rows[index].depth * 2
+                if s.dashboard.tree && col.to_u64() >= indent && col.to_u64() < indent + 3 { return " " }
+                return "enter"
+            }
             s.dashboard.selected = index
             s.dashboard.follow = false
         }

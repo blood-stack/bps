@@ -61,3 +61,25 @@ test "classic menu and help override the live panels" {
     app.draw { mut v => draw_dashboard(mut s,mut v) }
     assert app.contains("Any key closes help")
 }
+
+test "classic scrollbar drag follows a press on its thumb until release" {
+    let s = Screen {}
+    s.dashboard.classic = true
+    let rows: Vec<Process> = []
+    for i in 1..41 { rows.push(key_process(i,"x",i.to_f64())) }
+    dashboard_update(mut s.dashboard,Snapshot { processes: move rows })
+    let app = tui.TestApp.new<Update>(80,24)
+    app.draw { mut v => draw_dashboard(mut s,mut v) }
+    assert app.contains("█│")
+    let drag = terminal.Event.Mouse { kind:terminal.MOUSE_DRAG, button:0, row:21, col:78, mods:0 }
+    assert mouse_key(mut s,drag) == "" && s.dashboard.scroll == 0
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:10, col:78, mods:0 }) == ""
+    assert mouse_key(mut s,drag) == "" && s.dashboard.scroll == 28
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_RELEASE, button:0, row:21, col:78, mods:0 }) == ""
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_DRAG, button:0, row:10, col:78, mods:0 }) == ""
+    assert s.dashboard.scroll == 28 && s.dashboard.selected == 28
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:9, col:78, mods:0 }) == ""
+    assert s.dashboard.scroll == 16
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_SCROLL_UP, button:0, row:10, col:1, mods:0 }) == ""
+    assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_SCROLL_UP, button:0, row:10, col:50, mods:0 }) == "mouse_scroll_up"
+}
