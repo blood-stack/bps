@@ -1,0 +1,61 @@
+namespace bps
+
+priv fn key_process(pid: u64, name: str, cpu: f64) -> Process {
+    Process { pid, name: name.clone(), uid: 1000, parent: 1, start: pid, ticks: pid, rss: pid,
+        threads: 1, state: "R", nice: 0, cpu, command: "run $name" }
+}
+
+test "group totals drive ranking, expansion and page navigation" {
+    let s = Dashboard {}
+    dashboard_update(mut s, Snapshot { processes: [key_process(2,"cat",6.0), key_process(1,"init",9.0), key_process(3,"cat",6.0)] })
+    assert s.rows.len() == 2 && s.rows[0].cpu == 12.0
+    dashboard_page(mut s, 1)
+    assert !dashboard_key(mut s, "enter")
+    assert s.rows.len() == 4 && s.rows[0].expanded && !s.rows[1].group
+    assert !dashboard_key(mut s, "down")
+    assert s.selected == 1 && s.scroll == 1
+    assert !dashboard_key(mut s, "k")
+    assert s.pending is .Some(p) && p.targets.len() == 1 && p.signal == 9
+    assert !dashboard_key(mut s, "n")
+    assert s.pending.is_none() && take_action(mut s).is_none()
+}
+
+test "refresh cannot retarget a confirmation or numeric prompt" {
+    let s = Dashboard {}
+    dashboard_update(mut s, Snapshot { processes: [key_process(2,"a",3.0), key_process(3,"a",1.0)] })
+    assert !dashboard_key(mut s, "s")
+    dashboard_update(mut s, Snapshot { processes: [key_process(4,"b",2.0)] })
+    for k in ["6","5","enter"] { assert !dashboard_key(mut s, k) }
+    assert s.prompt == "signal" && s.pending.is_none()
+    for k in ["backspace","4","enter","enter"] { assert !dashboard_key(mut s, k) }
+    assert s.prompt == "confirm" && take_action(mut s).is_none()
+    assert !dashboard_key(mut s, "y")
+    let .Some(p) = take_action(mut s) else { assert false; return }
+    assert p.targets.len() == 2 && p.targets[0].pid == 2 && p.signal == 64
+    assert take_action(mut s).is_none()
+    for k in ["N","-","2","0","enter","y"] { assert !dashboard_key(mut s,k) }
+    assert take_action(mut s) is .Some(a) && a.signal == 0 && a.priority == -20
+    for k in ["t","escape"] { assert !dashboard_key(mut s,k) }
+    assert take_action(mut s).is_none()
+}
+
+test "filter text captures shortcuts, supports Unicode erase and cancels cleanly" {
+    let s = Dashboard {}
+    dashboard_update(mut s, Snapshot { processes: [key_process(2,"a",3.0), key_process(3,"q",1.0)] })
+    for k in ["/","q","é","backspace","enter"] { assert !dashboard_key(mut s,k) }
+    assert s.filter == "q" && s.rows.len() == 1
+    for k in ["/","a","escape"] { assert !dashboard_key(mut s,k) }
+    assert s.filter == "q"
+    for k in ["delete","v","e","r","left","?"] { assert !dashboard_key(mut s,k) }
+    assert s.rows.len() == 2 && s.classic && s.tree && s.reversed && s.help && s.sort == "memory"
+    assert !dashboard_key(mut s,"q") && !s.help
+    assert dashboard_key(mut s,"q")
+}
+
+test "snapshots bound histories and preserve missing values" {
+    let s = Dashboard {}
+    for _ in 0..130 { dashboard_update(mut s, Snapshot { cpu: .Some(56.0) }) }
+    assert s.cpu_history.len() == 120 && s.cpu_history[0] == 56.0
+    assert s.gpu_history.len() == 120 && s.gpu_history[119] < 0.0
+    assert !dashboard_key(mut s, "k") && s.prompt == ""
+}

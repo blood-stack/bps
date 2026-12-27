@@ -1,0 +1,193 @@
+namespace bps
+
+pub struct Snapshot {
+    pub cpu: Option<f64> = .None, pub memory: Option<MemorySample> = .None,
+    pub network: Option<IoRates> = .None, pub gpus: Vec<GpuSample> = [],
+    pub processes: Vec<Process> = [], pub disks: Vec<IoSample> = [], pub cpu_cores: Vec<CpuSample> = []
+}
+
+pub struct TaskRow {
+    pub name: str, pub members: Vec<Process>, pub cpu: f64, pub rss: u64,
+    pub depth: u64 = 0, pub group: bool = false, pub expanded: bool = false
+}
+
+pub struct Dashboard {
+    pub snap: Snapshot = Snapshot {}, pub rows: Vec<TaskRow> = [],
+    pub selected: u64 = 0, pub scroll: u64 = 0, pub page: u64 = 10,
+    pub sort: str = "cpu direct", pub reversed: bool = false, pub tree: bool = false,
+    pub classic: bool = false, pub help: bool = false, pub filter: str = "",
+    pub prompt: str = "", pub input: str = "", pub message: str = "",
+    pub pending: Option<PendingAction> = .None, pub dispatch: Option<PendingAction> = .None,
+    pub cpu_history: Vec<f64> = [], pub gpu_history: Vec<f64> = [],
+    expanded: Set<str> = Set.new(), targets: Vec<Process> = []
+}
+
+pub fn take_action(mut s: Dashboard) -> Option<PendingAction> { s.dispatch.take() }
+
+priv fn clamp_selection(mut s: Dashboard) {
+    s.selected = std.num.min(s.selected, s.rows.len().saturating_sub(1))
+    s.scroll = std.num.min(s.scroll, s.selected)
+    s.scroll = std.num.max(s.scroll, (s.selected + 1).saturating_sub(s.page))
+    s.scroll = std.num.min(s.scroll, s.rows.len().saturating_sub(s.page))
+}
+
+pub fn dashboard_page(mut s: Dashboard, page: u64) {
+    s.page = std.num.max(page, 1)
+    clamp_selection(mut s)
+}
+
+priv fn single_row(p: Process, depth: u64) -> TaskRow {
+    TaskRow { name: p.name.clone(), members: [p.clone()], cpu: p.cpu, rss: p.rss, depth }
+}
+
+priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
+    let filter = if s.prompt == "filter" { s.input.clone() } else { s.filter.clone() }
+    let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter)
+    let rows: Vec<TaskRow> = []
+    if s.tree {
+        for node in process_tree(procs) { rows.push(single_row(node.process, node.depth)) }
+    } else if s.classic {
+        for p in procs { rows.push(single_row(p, 0)) }
+    } else {
+        let groups = group_tasks(procs)
+        if s.sort == "memory" || s.sort == "cpu direct" {
+            groups.sort_by(|a: TaskGroup, b: TaskGroup| -> std.Ordering {
+                let order = if s.sort == "memory" { b.rss.cmp(a.rss) }
+                    else if a.cpu > b.cpu { std.Ordering.Less }
+                    else if a.cpu < b.cpu { std.Ordering.Greater }
+                    else { std.Ordering.Equal }
+                if s.reversed { order.reverse() } else { order }
+            })
+        }
+        for g in move groups {
+            let expanded = s.expanded.contains("${g.uid}:${g.name}")
+            rows.push(TaskRow { name: g.name.clone(), members: g.members.clone(), cpu: g.cpu, rss: g.rss, group: true, expanded })
+            if expanded { for p in g.members { rows.push(single_row(p, 1)) } }
+        }
+    }
+    rows
+}
+
+priv fn rebuild_rows(mut s: Dashboard) {
+    let rows = task_rows(s)
+    if s.selected < s.rows.len() {
+        let old = s.rows[s.selected]
+        for i in 0..rows.len() {
+            if rows[i].group != old.group { continue }
+            let p = rows[i].members[0]
+            let before = old.members[0]
+            if (old.group && old.name == rows[i].name && before.uid == p.uid) || (!old.group && same_process(before,p)) {
+                s.selected = i
+                break
+            }
+        }
+    }
+    s.rows = move rows
+    clamp_selection(mut s)
+}
+
+pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
+    s.cpu_history.push(snap.cpu.unwrap_or(-1.0))
+    s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[0].usage.unwrap_or(-1.0) })
+    if s.cpu_history.len() > 120 {
+        s.cpu_history.drop_front(1)
+        s.gpu_history.drop_front(1)
+    }
+    s.snap = move snap
+    rebuild_rows(mut s)
+}
+
+priv fn prepare_action(mut s: Dashboard, signal: i64, priority: i64) {
+    s.pending = freeze_action(s.targets, signal, priority)
+    if s.pending.is_some() {
+        s.targets = []
+        s.prompt = "confirm"
+        s.input = ""
+    } else { s.message = "Invalid action" }
+}
+
+priv fn prompt_key(mut s: Dashboard, key: str) {
+    if s.prompt == "confirm" {
+        if key == "y" || key == "Y" { s.dispatch = s.pending.take() }
+        else if key != "escape" && key != "n" && key != "N" && key != "q" { return }
+        s.pending = .None
+        s.prompt = ""
+        return
+    }
+    let filtering = s.prompt == "filter"
+    if key == "escape" {
+        s.targets = []
+        s.prompt = ""
+        s.input = ""
+    } else if key == "enter" {
+        if filtering {
+            s.filter = s.input.clone()
+            s.input = ""
+            s.prompt = ""
+        } else {
+            let n = std.num.parse_i64(s.input) ?? 100
+            if s.prompt == "signal" {
+                if n < 1 || n > 64 { s.message = "Signal must be 1–64"; return }
+                prepare_action(mut s, n, 0)
+            } else { prepare_action(mut s, 0, n) }
+        }
+    } else if key == "backspace" && s.input.len() > 0 {
+        let end = std.text.floor_char_boundary(s.input, s.input.len() - 1)
+        s.input = s.input[0..end].clone()
+    } else if filtering && key == "space" { s.input.push(" ") }
+    else if std.text.char_count(key) == 1 {
+        if filtering || "0123456789".contains(key) || (key == "-" && s.prompt == "priority" && s.input.len() == 0) {
+            s.input.push(key)
+        }
+    }
+    if filtering { rebuild_rows(mut s) }
+}
+
+pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
+    s.message = ""
+    if s.prompt != "" { prompt_key(mut s,key); return false }
+    if s.help { s.help = false; return false }
+    if key == "q" { return true }
+    if key == "?" || key == "h" || key == "f1" { s.help = true; return false }
+    if key == "/" || key == "f" { s.prompt = "filter"; s.input = s.filter.clone(); return false }
+    if key == "t" || key == "k" || key == "s" || key == "N" {
+        if s.selected >= s.rows.len() || s.dispatch.is_some() { return false }
+        s.targets = s.rows[s.selected].members.clone()
+        if key == "s" { s.prompt = "signal" }
+        else if key == "N" { s.prompt = "priority" }
+        else { prepare_action(mut s, if key == "t" { 15 } else { 9 }, 0) }
+        return false
+    }
+    if key == "v" { s.classic = !s.classic }
+    else if key == "e" { s.tree = !s.tree }
+    else if key == "r" { s.reversed = !s.reversed }
+    else if key == "delete" { s.filter = "" }
+    else if key == "enter" && s.selected < s.rows.len() && s.rows[s.selected].group {
+        let p = s.rows[s.selected].members[0]
+        let id = "${p.uid}:${p.name}"
+        if !s.expanded.remove(id) { let _ = s.expanded.insert(move id) }
+    } else if key == "left" || key == "right" {
+        let sorts = ["pid", "name", "command", "threads", "user", "memory", "cpu direct", "cpu lazy"]
+        for i in 0..8 {
+            if sorts[i] == s.sort {
+                let step = if key == "left" { 7u64 } else { 1u64 }
+                s.sort = sorts[(i + step) % 8].clone()
+                break
+            }
+        }
+    } else {
+        match key {
+            "up" => { s.selected = s.selected.saturating_sub(1) },
+            "down" => { s.selected += 1 },
+            "page_up" => { s.selected = s.selected.saturating_sub(s.page) },
+            "page_down" => { s.selected += s.page },
+            "home" => { s.selected = 0 },
+            "end" => { s.selected = s.rows.len() },
+            _ => {},
+        }
+        clamp_selection(mut s)
+        return false
+    }
+    rebuild_rows(mut s)
+    false
+}
