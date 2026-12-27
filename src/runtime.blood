@@ -2,7 +2,7 @@ namespace bps
 
 enum Request { Apply { action: PendingAction }, Interval { ms: u64 } }
 
-enum Update { Sample { snap: Snapshot }, Outcome { result: ActionResult } }
+enum Update { Sample { snap: Snapshot, ms: u64 }, Outcome { result: ActionResult } }
 
 fn runtime_page(height: u64) -> u64 {
     height.saturating_sub(if height >= 10 { 9 } else { 2 })
@@ -11,6 +11,7 @@ fn runtime_page(height: u64) -> u64 {
 fn runtime_key(ev: terminal.Event) -> str {
     let .Key { code, mods, kind, .. } = ev else { return "" }
     if kind == terminal.KEY_RELEASE { return "" }
+    if mods == terminal.MOD_CTRL && code == 'r' { return "ctrl_r" }
     if mods == terminal.MOD_CTRL && code == 'z' { return "ctrl_z" }
     if mods == terminal.MOD_CTRL && code == 'c' { return "ctrl_c" }
     if (mods & ~terminal.MOD_SHIFT) != 0 { return "" }
@@ -50,9 +51,9 @@ fn network_rate(before: Vec<IoSample>, after: Vec<IoSample>, seconds: f64) -> Op
     if found { .Some(rates) } else { .None }
 }
 
-fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker)
+fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker, initial_ms: u64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
-    let interval = 1000u64
+    let interval = initial_ms
     let disks: Vec<IoSample> = []
     let cpu: Vec<CpuSample> = []
     let net: Vec<IoSample> = []
@@ -83,7 +84,8 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
             processes: procs.clone(), disks: move devices, gpus: move gpus, sensors: read_sensors(),
             disk_rates: move disk_rates, net_rates: move net_rates, core_usage: move core_usage, interfaces: move interfaces
         }
-        if out.send(.Sample(move snap)).is_err() { break }
+        let ms = std.sys.Clock.now().saturating_sub(now) / 1000000
+        if out.send(.Sample { snap: move snap, ms }).is_err() { break }
         let _ = wake.wake()
         let delay = (interval * 1000000).saturating_sub(std.sys.Clock.now().saturating_sub(now))
         match move actions.recv_timeout(delay) {
@@ -99,7 +101,52 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
     }
 }
 
-struct Screen { width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false }
+struct Screen {
+    width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
+    palette: Palette = Palette {}, tty: bool = false, mouse: bool = true, debug: bool = false,
+    settings: Config = Config {}
+}
+
+fn configure(mut s: Screen, c: Config, cli: Cli, root: str) needs { std.sys.Fs } {
+    apply_config(c,mut s.dashboard)
+    if cli.filter is .Some(text) { s.dashboard.filter = text.clone() }
+    if cli.update is .Some(ms) { s.dashboard.update_ms = ms }
+    if cli.preset is .Some(id) {
+        let presets = (c.values.lookup("presets") ?? "").split_whitespace()
+        let n = std.num.min(id,presets.len())
+        apply_preset(mut s.dashboard,n)
+        s.dashboard.classic = true
+        if n > 0 {
+            let boxes = presets[n-1].split(",")
+            s.dashboard.show_cpu = false
+            s.dashboard.show_proc = false
+            s.dashboard.show_mem = false
+            s.dashboard.show_net = false
+            for box in boxes {
+                let name = box.split(":")[0].clone()
+                match name {
+                    "cpu" => { s.dashboard.show_cpu = true },
+                    "proc" => { s.dashboard.show_proc = true },
+                    "mem" => { s.dashboard.show_mem = true },
+                    "net" => { s.dashboard.show_net = true },
+                    _ => {
+                        s.dashboard.show_gpu = true
+                        s.dashboard.gpu_index = std.num.parse_u64(name.strip_prefix("gpu") ?? "") ?? 0
+                    },
+                }
+            }
+        }
+    }
+    s.tty = cli.tty.unwrap_or(c.values.lookup("force_tty") == .Some("true"))
+    s.mouse = c.values.lookup("disable_mouse") != .Some("true")
+    s.debug = cli.debug
+    let name = if s.tty { "TTY" } else { c.values.lookup("color_theme") ?? "Default" }
+    let dir = if cli.themes.is_empty() && !root.is_empty() { "$root/bps/themes" } else { cli.themes.clone() }
+    s.palette = read_theme(name,dir,cli.low_color || c.values.lookup("truecolor") == .Some("false"))
+    if c.warnings.len() > 0 { s.dashboard.message = "Ignored invalid settings: ${c.warnings.len()}" }
+    else if cli.debug { s.dashboard.message = "Debug · ${theme_names(dir).len()} themes available" }
+    s.settings = c.clone()
+}
 
 fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     let width = v.width().to_u64()
@@ -114,11 +161,11 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
         for i in 0..lines.len() {
             let selected = lines[i].starts_with("│❯")
             let footer = i + 1 == height
-            let color = if footer && s.dashboard.pending.is_some() { tui.Color.ansi(9) }
-                else if selected || footer { tui.Color.ansi(11) }
-                else if i == 0 || (height >= 10 && i == 5) { tui.Color.ansi(14) }
-                else if height >= 10 && i == 1 { tui.Color.ansi(10) }
-                else { tui.COLOR_DEFAULT }
+            let color = if footer && s.dashboard.pending.is_some() { s.palette.warning }
+                else if selected || footer { s.palette.selected }
+                else if i == 0 || (height >= 10 && i == 5) { s.palette.title }
+                else if height >= 10 && i == 1 { s.palette.graph }
+                else { s.palette.text }
             col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: color, bold: selected || i == 0 })
         }
     }
@@ -126,16 +173,25 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
 
 fn runtime_update(mut s: Screen, move msg: Update) -> tui.Action {
     match move msg {
-        .Sample(snap) => dashboard_update(mut s.dashboard, move snap),
+        .Sample { snap, ms } => {
+            if s.debug && s.dashboard.prompt.is_empty() { s.dashboard.message = "Debug · ${snap.processes.len()} processes · ${ms} ms collection" }
+            dashboard_update(mut s.dashboard, move snap)
+        },
         .Outcome(r) => { s.dashboard.message = "${r.sent} sent · ${r.skipped} skipped · ${r.failed} failed" },
     }
     .Redraw
 }
 
-fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc,
+fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc,
     std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
-    let config = tui.RunConfig { title: "bps", mouse: true }
-    let rt = tui.Runtime.new<Update>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let state = Screen {}
+    configure(mut state,settings,cli,root)
+    let initial_ms = state.dashboard.update_ms
+    let config = tui.RunConfig { title: "bps", mouse: state.mouse }
+    let caps = terminal.caps_from_env()
+    if state.tty { caps.color = .C16; caps.glyphs = .Ascii; caps.glyph_override = true }
+    else if cli.low_color || settings.values.lookup("truecolor") == .Some("false") { caps.color = .C256 }
+    let rt = tui.Runtime.new<Update>(80, 24, ui.tokens.Theme.Dark, caps, config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let waker = wake.waker()
@@ -145,10 +201,9 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
     defer std.sync.Sink.release(move out)
     let actions = std.sync.Channel.new<Request>(8)
     defer std.sync.Channel.release(move actions)
-    let state = Screen {}
     let status = 1i32
     scope {
-        let worker = fork { collect_loop(out, actions, waker) }
+        let worker = fork { collect_loop(out, actions, waker, initial_ms) }
         status = tui.run(mut rt, mut state, config, wake, inbox, draw_dashboard, runtime_update,
             { mut s, ev, _ =>
                 let key = if ev is .Mouse { .. } { mouse_key(mut s,ev) } else { runtime_key(ev) }
@@ -162,7 +217,12 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
                 if s.dashboard.prompt == "confirm" && !s.can_confirm && (key == "y" || key == "Y") { return .None }
                 s.can_confirm = false
                 let old_ms = s.dashboard.update_ms
-                if dashboard_key(mut s.dashboard, key) { return .Quit }
+                if key == "ctrl_r" && s.dashboard.prompt.is_empty() {
+                    if startup_config(cli,root) is .Some(reloaded) {
+                        configure(mut s,reloaded,cli,root)
+                        rebuild_rows(mut s.dashboard)
+                    } else { s.dashboard.message = "Could not reload configuration" }
+                } else if dashboard_key(mut s.dashboard, key) { return .Quit }
                 if old_ms != s.dashboard.update_ms && actions.try_send(.Interval(s.dashboard.update_ms)).is_err() {
                     s.dashboard.update_ms = old_ms
                     s.dashboard.message = "Update queue full"
@@ -176,7 +236,11 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
         inbox.close()
         let _ = std.tasks.Task.join(move worker)
     }
-    if status == 0 { 0u8 } else { 1u8 }
+    if status != 0 { return 1u8 }
+    if cli.config.is_empty() && cli.preset.is_none() && cli.update.is_none() && !save_config(state.settings,state.dashboard) {
+        std.sys.Stdio.eprintln("bps: settings were not saved. Check permissions or external edits.")
+    }
+    0u8
 }
 
 fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {

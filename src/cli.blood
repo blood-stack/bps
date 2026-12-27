@@ -1,0 +1,65 @@
+namespace bps
+
+struct Cli {
+    mode: str = "run", error: str = "", verbose: bool = false, debug: bool = false,
+    force_utf: bool = false, low_color: bool = false, tty: Option<bool> = .None,
+    config: str = "", themes: str = "", filter: Option<str> = .None,
+    preset: Option<u64> = .None, update: Option<u64> = .None
+}
+
+fn parse_cli(args: Vec<str>) -> Cli {
+    let c = Cli {}
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        match key {
+            "--default-config" => { c.mode = "defaults"; break },
+            "-h" | "--help" => { c.mode = "help"; break },
+            "-v" | "-V" | "--version" => { c.mode = "version"; c.verbose = key == "--version"; break },
+            "-d" | "--debug" => { c.debug = true },
+            "-l" | "-lc" | "--low-color" => { c.low_color = true },
+            "--utf-force" | "--force-utf" => { c.force_utf = true },
+            "-t" | "--tty" | "--tty_on" | "+t" | "--no-tty" | "--tty_off" => {
+                if c.tty.is_some() { c.error = "TTY mode cannot be set twice"; break }
+                c.tty = .Some(key == "-t" || key == "--tty" || key == "--tty_on")
+            },
+            "-c" | "--config" | "-f" | "--filter" | "--themes-dir" | "-p" | "--preset" | "-u" | "--update" => {
+                if i == args.len() { c.error = "$key requires an argument"; break }
+                let value = args[i]
+                i += 1
+                if key == "-f" || key == "--filter" { c.filter = .Some(value.clone()) }
+                else if value.len() == 0 { c.error = "$key requires a nonempty argument"; break }
+                else if key == "-c" || key == "--config" { c.config = value.clone() }
+                else if key == "--themes-dir" { c.themes = value.clone() }
+                else {
+                    let .Some(n) = (try std.num.parse_i32(value)).ok() else { c.error = "$key needs a 32-bit integer"; break }
+                    if key == "-p" || key == "--preset" {
+                        c.preset = .Some(std.num.min(9i32,std.num.max(0i32,n)).to_u64())
+                    } else { c.update = .Some(std.num.max(100i32,n).to_u64()) }
+                }
+            },
+            _ => { c.error = "Unknown argument. Try bps --help"; break },
+        }
+    }
+    c
+}
+
+fn cli_help() -> str {
+    let out = ""
+    out.push("Usage: bps [OPTIONS]\n\n")
+    out.push("  -c, --config FILE     Read an alternate config without saving it\n")
+    out.push("  -d, --debug           Show sample timing and process count\n")
+    out.push("  -f, --filter TEXT     Filter processes at startup\n")
+    out.push("      --force-utf       Skip UTF-8 locale detection (--utf-force)\n")
+    out.push("  -l, --low-color       Limit output to 256 colors (-lc)\n")
+    out.push("  -p, --preset ID       Select classic preset 0–9\n")
+    out.push("  -t, --tty             Force 16 colors (--tty_on)\n")
+    out.push("      --no-tty          Disable TTY mode (+t, --tty_off)\n")
+    out.push("      --themes-dir DIR  Use custom theme files\n")
+    out.push("  -u, --update MS       Set refresh interval (minimum 100 ms)\n")
+    out.push("      --default-config  Print default settings\n")
+    out.push("  -h, --help            Show this help\n")
+    out.push("  -v, -V, --version     Print the bps version\n")
+    out
+}

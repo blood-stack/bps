@@ -1,24 +1,63 @@
 namespace bps
 
-fn wants_version(args: Vec<str>) -> bool {
-    args.len() == 1 && (args[0] == "--version" || args[0] == "-v")
+fn info_text(cli: Cli, interactive: bool) -> str {
+    if cli.mode == "help" { return cli_help() }
+    if cli.mode == "defaults" { return config_text(config_defaults()) }
+    if cli.verbose && interactive { return "bps 0.1.0\nBlood 0.0.25 · Linux\n" }
+    "bps 0.1.0\n"
+}
+
+fn startup_config(cli: Cli, root: str) -> Option<Config> needs { std.sys.Fs } {
+    if !cli.themes.is_empty() {
+        let .Some(dir) = (try std.sys.Fs.stat(cli.themes)).ok() else { return .None }
+        if !(dir.kind is .Dir) { return .None }
+    }
+    if cli.config.is_empty() { return .Some(load_config(root)) }
+    let .Some(file) = (try std.sys.Fs.stat(cli.config)).ok() else { return .None }
+    if !(file.kind is .File) { return .None }
+    let .Some(text) = (try std.sys.Fs.read_text(cli.config)).ok() else { return .None }
+    .Some(parse_config(text))
+}
+
+priv fn config_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(root) && root.starts_with("/") { return root }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return "$home/.config" }
+    ""
+}
+
+priv fn utf_locale() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL","LC_CTYPE","LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) {
+            let lower = std.text.ascii_lower_str(value)
+            return lower.contains("utf-8") || lower.contains("utf8")
+        }
+    }
+    false
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
               terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let args = std.os.args()
-        if wants_version(args) {
-            let text = std.bytes.of_str("bps 0.1.0\n")
+        let cli = parse_cli(std.os.args())
+        if !cli.error.is_empty() { std.sys.Stdio.eprintln("bps: ${cli.error}"); return 1u8 }
+        if cli.mode != "run" {
+            let text = std.bytes.of_str(info_text(cli,std.sys.Stdio.is_tty(1)))
             if std.sys.Stdio.write_out_or_broken_pipe(text.view_of()) ?? false { return 0u8 }
             return 1u8
         }
-        if args.len() == 0 {
-            if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return run_dashboard() }
+        let root = config_root()
+        let .Some(c) = startup_config(cli,root) else {
+            std.sys.Stdio.eprintln("bps: check that --config is a readable file and --themes-dir is a directory")
+            return 1u8
+        }
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
             std.sys.Stdio.eprintln("bps requires an interactive terminal")
             return 1u8
         }
-        std.sys.Stdio.eprintln("Usage: bps [--version]")
-        2u8
+        if !cli.force_utf && !utf_locale() && !(std.sys.Fs.exists("/usr/lib/locale/C.utf8") ?? false) {
+            std.sys.Stdio.eprintln("bps: select a UTF-8 locale or use --force-utf")
+            return 1u8
+        }
+        run_dashboard(cli, root, c)
     }
 }

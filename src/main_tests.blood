@@ -1,9 +1,30 @@
 namespace bps
 
-test "version accepts both btop spellings and no extra arguments" {
-    assert wants_version(["--version"])
-    assert wants_version(["-v"])
-    assert !wants_version([])
-    assert !wants_version(["--version", "extra"])
-    assert !wants_version(["unknown"])
+test "informational output is stable for scripts" {
+    assert info_text(parse_cli(["--version"]),false) == "bps 0.1.0\n"
+    assert info_text(parse_cli(["-V"]),true) == "bps 0.1.0\n"
+    assert info_text(parse_cli(["--version"]),true).contains("Blood 0.0.25")
+    assert info_text(parse_cli(["-h"]),false).contains("--themes-dir")
+    assert info_text(parse_cli(["--default-config"]),false).contains("classic = false")
+}
+
+test "alternate btop config remains read-only and CLI wins" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/btop")?
+        let path = "/cfg/btop/btop.conf"
+        let text = "update_ms = 1000\ndisable_mouse = true\nforce_tty = true\n"
+        std.sys.write_text(path,text)?
+        let cli = parse_cli(["-c",path.clone(),"-f","shell","-u","700","+t","-p","2"])
+        let .Some(c) = startup_config(cli,"/cfg") else { assert false; return }
+        let screen = Screen {}
+        configure(mut screen,c,cli,"")
+        assert screen.dashboard.update_ms == 700 && screen.dashboard.filter == "shell"
+        assert screen.dashboard.classic && screen.dashboard.preset == 2 && !screen.dashboard.show_proc
+        assert !screen.tty && !screen.mouse
+        assert c.path.is_empty() && save_config(c,screen.dashboard)
+        assert std.sys.Fs.read_text(path)? == text
+        assert startup_config(parse_cli(["-c","/cfg"]),"/cfg").is_none()
+        assert startup_config(parse_cli(["-c","missing"]),"/cfg").is_none()
+        assert startup_config(parse_cli(["--themes-dir",path.clone()]),"/cfg").is_none()
+    }
 }

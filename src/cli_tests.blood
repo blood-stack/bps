@@ -1,0 +1,27 @@
+namespace bps
+
+test "CLI handles aliases and stops parsing at informational options" {
+    for key in ["--version","-v","-V"] { assert parse_cli([key.clone(),"extra"]).mode == "version" }
+    for key in ["--help","-h"] { assert parse_cli([key.clone()]).mode == "help" }
+    assert parse_cli(["--default-config"]).mode == "defaults"
+    for key in ["--tty","-t","--tty_on"] { assert parse_cli([key.clone()]).tty == .Some(true) }
+    for key in ["--no-tty","+t","--tty_off"] { assert parse_cli([key.clone()]).tty == .Some(false) }
+    for key in ["-lc","-l","--low-color"] { assert parse_cli([key.clone()]).low_color }
+    for key in ["--utf-force","--force-utf"] { assert parse_cli([key.clone()]).force_utf }
+    for key in ["--debug","-d"] { assert parse_cli([key.clone()]).debug }
+}
+
+test "CLI clamps numeric options and preserves literal filter and file values" {
+    let cli = parse_cli(["-c","path with spaces","--themes-dir","themes","-f","-test","-p","15","-u","20"])
+    assert cli.error == "" && cli.config == "path with spaces" && cli.themes == "themes"
+    assert cli.filter == .Some("-test") && cli.preset == .Some(9) && cli.update == .Some(100)
+    let other = parse_cli(["--config","x","--preset","-2","--filter","cat","--update","2500"])
+    assert other.preset == .Some(0) && other.update == .Some(2500) && other.filter == .Some("cat")
+}
+
+test "CLI rejects missing arguments, unknown switches, invalid numbers and repeated tty mode" {
+    for key in ["-p","-f","-u","-c","--themes-dir","--unknown"] { assert parse_cli([key.clone()]).error != "" }
+    for bad in ["wat","2147483648","-2147483649"] { assert parse_cli(["-p",bad.clone()]).error != "" }
+    assert parse_cli(["-t","+t"]).error != ""
+    assert parse_cli(["--tty_on","--tty"]).error != ""
+}
