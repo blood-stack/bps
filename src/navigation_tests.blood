@@ -1,0 +1,53 @@
+namespace bps
+
+test "classic presets and panel toggles keep a visible panel" {
+    let s = Dashboard {}
+    for key in ["v","p"] { assert !dashboard_key(mut s, key) }
+    assert s.classic && s.preset == 1 && s.show_cpu && s.show_proc && !s.show_mem && !s.show_net
+    for key in ["1","4"] { assert !dashboard_key(mut s, key) }
+    assert !s.show_cpu && s.show_proc
+    for key in ["p","P","v"] { assert !dashboard_key(mut s, key) }
+    assert !s.classic
+}
+
+test "menu, options and network controls are modal" {
+    let s = Dashboard {}
+    for key in ["v","m","enter","right"] { assert !dashboard_key(mut s,key) }
+    assert s.options && s.update_ms == 1100
+    for key in ["escape","d","i","c","%","u"] { assert !dashboard_key(mut s,key) }
+    assert !s.options && !s.show_disks && s.io_mode && s.per_core && s.mem_percent && s.paused
+}
+
+test "classic process details, pause, tree collapse and mouse scroll" {
+    let rows: Vec<Process> = []
+    for i in 1..5 {
+        let p = Process { pid:i, parent: if i == 1 { 0 } else { 1 }, uid:1, name:"x", command:"x", state:"S", start:i,
+            threads:1, nice:0, rss:0, ticks:0, cpu:0.0 }
+        rows.push(move p)
+    }
+    let s = Dashboard { classic: true }
+    dashboard_update(mut s, Snapshot { processes: move rows })
+    dashboard_page(mut s,2)
+    assert !dashboard_key(mut s,"enter") && s.details
+    assert !dashboard_key(mut s,"u")
+    dashboard_update(mut s, Snapshot {})
+    assert s.rows.len() == 4
+    assert !dashboard_key(mut s,"u")
+    assert !dashboard_key(mut s,"e")
+    assert !dashboard_key(mut s,"home")
+    assert !dashboard_key(mut s," ") && s.rows.len() == 1
+    assert !dashboard_key(mut s," ") && s.rows.len() == 4
+    assert !dashboard_key(mut s,"mouse_scroll_down") && s.scroll == 2
+    assert !dashboard_key(mut s,"mouse_scroll_up") && s.scroll == 0
+}
+
+test "per-device rates and core deltas preserve identity across hotplug" {
+    let before = parse_cpu("cpu 2 1 1 1\ncpu1 2 1 1 1")
+    let after = parse_cpu("cpu 3 1 1 2\ncpu0 3 1 1 1\ncpu1 3 1 1 2")
+    let rates = cpu_deltas(before, after)
+    assert rates.len() == 2 && rates[0].is_none() && rates[1] == .Some(50.0)
+    let old = IoSample { name:"eth0", read_bytes:3, write_bytes:5 }
+    let now = IoSample { name:"eth0", read_bytes:9, write_bytes:15 }
+    let deltas = device_deltas([old], [now], 2.0)
+    assert deltas[0] is .Some(n) && n.read_per_sec == 3.0 && n.write_per_sec == 5.0
+}

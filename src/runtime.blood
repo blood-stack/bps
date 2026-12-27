@@ -1,5 +1,7 @@
 namespace bps
 
+enum Request { Apply { action: PendingAction }, Interval { ms: u64 } }
+
 enum Update { Sample { snap: Snapshot }, Outcome { result: ActionResult } }
 
 fn runtime_page(height: u64) -> u64 {
@@ -8,7 +10,12 @@ fn runtime_page(height: u64) -> u64 {
 
 fn runtime_key(ev: terminal.Event) -> str {
     let .Key { code, mods, kind, .. } = ev else { return "" }
-    if kind == terminal.KEY_RELEASE || (mods & ~terminal.MOD_SHIFT) != 0 { return "" }
+    if kind == terminal.KEY_RELEASE { return "" }
+    if mods == terminal.MOD_CTRL && code == 'z' { return "ctrl_z" }
+    if mods == terminal.MOD_CTRL && code == 'c' { return "ctrl_c" }
+    if (mods & ~terminal.MOD_SHIFT) != 0 { return "" }
+    if code == terminal.KEY_F1 + 1 { return "f2" }
+    if code == terminal.KEY_TAB { return if mods == terminal.MOD_SHIFT { "shift_tab" } else { "tab" } }
     if code == terminal.KEY_ENTER { return "enter" }
     if code == terminal.KEY_ESCAPE { return "escape" }
     if code == terminal.KEY_BACKSPACE { return "backspace" }
@@ -43,8 +50,10 @@ fn network_rate(before: Vec<IoSample>, after: Vec<IoSample>, seconds: f64) -> Op
     if found { .Some(rates) } else { .None }
 }
 
-fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<PendingAction>, wake: terminal.Waker)
+fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
+    let interval = 1000u64
+    let disks: Vec<IoSample> = []
     let cpu: Vec<CpuSample> = []
     let net: Vec<IoSample> = []
     let procs: Vec<Process> = []
@@ -58,7 +67,12 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<PendingAct
         if cpu.len() > 0 && cores.len() > 0 { usage = cpu_percent(cpu[0], cores[0]) }
         let interfaces = read_network()
         let network = network_rate(net, interfaces, elapsed)
-        net = move interfaces
+        let devices = read_disks()
+        let disk_rates = device_deltas(disks, devices, elapsed)
+        let net_rates = device_deltas(net, interfaces, elapsed)
+        let core_usage = cpu_deltas(cpu, cores)
+        disks = devices.clone()
+        net = interfaces.clone()
         cpu = cores.clone()
         procs = update_cpu(procs, read_processes(), elapsed)
         let gpus = read_nvidia()
@@ -66,13 +80,15 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<PendingAct
         for gpu in move read_intel() { gpus.push(move gpu) }
         let snap = Snapshot {
             cpu: usage, cpu_cores: move cores, memory: read_memory(), network,
-            processes: procs.clone(), disks: read_disks(), gpus: move gpus
+            processes: procs.clone(), disks: move devices, gpus: move gpus, sensors: read_sensors(),
+            disk_rates: move disk_rates, net_rates: move net_rates, core_usage: move core_usage, interfaces: move interfaces
         }
         if out.send(.Sample(move snap)).is_err() { break }
         let _ = wake.wake()
-        let delay = 1000000000u64.saturating_sub(std.sys.Clock.now().saturating_sub(now))
+        let delay = (interval * 1000000).saturating_sub(std.sys.Clock.now().saturating_sub(now))
         match move actions.recv_timeout(delay) {
-            .Ok(pending) => {
+            .Ok(.Interval(ms)) => { interval = ms },
+            .Ok(.Apply(pending)) => {
                 let result = confirm_action(pending.clone(), true)
                 if out.send(.Outcome(result)).is_err() { break }
                 let _ = wake.wake()
@@ -83,12 +99,15 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<PendingAct
     }
 }
 
-struct Screen { dashboard: Dashboard = Dashboard {}, can_confirm: bool = false }
+struct Screen { width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false }
 
 fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
-    dashboard_page(mut s.dashboard, runtime_page(height))
+    s.width = width
+    s.height = height
+    let page = if s.dashboard.classic { classic_page(s.dashboard,height) } else { runtime_page(height) }
+    dashboard_page(mut s.dashboard, page)
     s.can_confirm = width >= 32 && height > 0 && s.dashboard.pending.is_some()
     let lines = dashboard(s.dashboard, width, height)
     v.col(tui.Box {}) { mut col =>
@@ -115,7 +134,7 @@ fn runtime_update(mut s: Screen, move msg: Update) -> tui.Action {
 
 fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc,
     std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
-    let config = tui.RunConfig { title: "bps", mouse: false }
+    let config = tui.RunConfig { title: "bps", mouse: true }
     let rt = tui.Runtime.new<Update>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -124,7 +143,7 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
     defer std.sync.Channel.release(move inbox)
     let out = inbox.sink()
     defer std.sync.Sink.release(move out)
-    let actions = std.sync.Channel.new<PendingAction>(1)
+    let actions = std.sync.Channel.new<Request>(8)
     defer std.sync.Channel.release(move actions)
     let state = Screen {}
     let status = 1i32
@@ -132,13 +151,24 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
         let worker = fork { collect_loop(out, actions, waker) }
         status = tui.run(mut rt, mut state, config, wake, inbox, draw_dashboard, runtime_update,
             { mut s, ev, _ =>
-                let key = runtime_key(ev)
+                let key = if ev is .Mouse { .. } { mouse_key(mut s,ev) } else { runtime_key(ev) }
+                if key == "ctrl_c" { return .Quit }
+                if key == "ctrl_z" {
+                    if (try std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.os.SIGTSTP)).is_err() { s.dashboard.message = "Could not suspend" }
+                    return .Redraw
+                }
+                if key == "" && ev is .Mouse { .. } { return .Redraw }
                 if key == "" { return .None }
                 if s.dashboard.prompt == "confirm" && !s.can_confirm && (key == "y" || key == "Y") { return .None }
                 s.can_confirm = false
+                let old_ms = s.dashboard.update_ms
                 if dashboard_key(mut s.dashboard, key) { return .Quit }
+                if old_ms != s.dashboard.update_ms && actions.try_send(.Interval(s.dashboard.update_ms)).is_err() {
+                    s.dashboard.update_ms = old_ms
+                    s.dashboard.message = "Update queue full"
+                }
                 if take_action(mut s.dashboard) is .Some(action) {
-                    if actions.try_send(move action).is_err() { s.dashboard.message = "Action queue full" }
+                    if actions.try_send(.Apply(move action)).is_err() { s.dashboard.message = "Action queue full" }
                 }
                 .Redraw
             })
@@ -147,4 +177,35 @@ fn run_dashboard() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
         let _ = std.tasks.Task.join(move worker)
     }
     if status == 0 { 0u8 } else { 1u8 }
+}
+
+fn mouse_key(mut s: Screen, ev: terminal.Event) -> str {
+    let .Mouse { kind, button, col, row, .. } = ev else { return "" }
+    let y = row.to_u64()
+    let click = kind == terminal.MOUSE_PRESS && button == 0
+    if s.dashboard.prompt != "" || s.dashboard.help { return if click { "escape" } else { "" } }
+    if s.dashboard.menu || s.dashboard.options {
+        if click {
+            if s.dashboard.menu && y >= 1 && y <= 3 {
+                if s.dashboard.menu_index == y - 1 { return "enter" }
+                s.dashboard.menu_index = y - 1
+            } else if s.dashboard.options && y >= 1 && y <= 5 {
+                s.dashboard.option_index = y - 1
+                return if col.to_u64() < s.width / 2 { "left" } else { "right" }
+            } else { return "escape" }
+        }
+    } else {
+        let first = if s.dashboard.classic { classic_first_row(s.dashboard,s.height) } else if s.height >= 10 { 7u64 } else { 1u64 }
+        if s.dashboard.classic && (!s.dashboard.show_proc || (s.height >= 12 && s.width >= 68 && (s.dashboard.show_net || s.dashboard.show_mem) && col.to_u64() < s.width / 3)) { return "" }
+        if y < first || y >= first + s.dashboard.page { return "" }
+        let index = s.dashboard.scroll + y - first
+        if click && index < s.dashboard.rows.len() {
+            if index == s.dashboard.selected { return "enter" }
+            s.dashboard.selected = index
+            s.dashboard.follow = false
+        }
+    }
+    if kind == terminal.MOUSE_SCROLL_DOWN { return "mouse_scroll_down" }
+    if kind == terminal.MOUSE_SCROLL_UP { return "mouse_scroll_up" }
+    ""
 }

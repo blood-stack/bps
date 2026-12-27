@@ -1,6 +1,9 @@
 namespace bps
 
 pub struct Snapshot {
+    pub sensors: Sensors = Sensors {}, pub core_usage: Vec<Option<f64>> = [],
+    pub interfaces: Vec<IoSample> = [], pub net_rates: Vec<Option<IoRates>> = [],
+    pub disk_rates: Vec<Option<IoRates>> = [],
     pub cpu: Option<f64> = .None, pub memory: Option<MemorySample> = .None,
     pub network: Option<IoRates> = .None, pub gpus: Vec<GpuSample> = [],
     pub processes: Vec<Process> = [], pub disks: Vec<IoSample> = [], pub cpu_cores: Vec<CpuSample> = []
@@ -12,6 +15,14 @@ pub struct TaskRow {
 }
 
 pub struct Dashboard {
+    pub show_cpu: bool = true, pub show_gpu: bool = true, pub show_mem: bool = true,
+    pub show_net: bool = true, pub show_proc: bool = true, pub show_disks: bool = true,
+    pub io_mode: bool = false, pub details: bool = false, pub menu: bool = false,
+    pub options: bool = false, pub paused: bool = false, pub follow: bool = false,
+    pub per_core: bool = false, pub mem_percent: bool = false,
+    pub menu_index: u64 = 0, pub option_index: u64 = 0, pub preset: u64 = 0,
+    pub iface: u64 = 0, pub gpu_index: u64 = 0, pub update_ms: u64 = 1000,
+    pub rx_history: Vec<f64> = [], pub tx_history: Vec<f64> = [],
     pub snap: Snapshot = Snapshot {}, pub rows: Vec<TaskRow> = [],
     pub selected: u64 = 0, pub scroll: u64 = 0, pub page: u64 = 10,
     pub sort: str = "cpu direct", pub reversed: bool = false, pub tree: bool = false,
@@ -19,7 +30,7 @@ pub struct Dashboard {
     pub prompt: str = "", pub input: str = "", pub message: str = "",
     pub pending: Option<PendingAction> = .None, pub dispatch: Option<PendingAction> = .None,
     pub cpu_history: Vec<f64> = [], pub gpu_history: Vec<f64> = [],
-    expanded: Set<str> = Set.new(), targets: Vec<Process> = []
+    collapsed: Set<str> = Set.new(), expanded: Set<str> = Set.new(), targets: Vec<Process> = []
 }
 
 pub fn take_action(mut s: Dashboard) -> Option<PendingAction> { s.dispatch.take() }
@@ -45,7 +56,14 @@ priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
     let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter)
     let rows: Vec<TaskRow> = []
     if s.tree {
-        for node in process_tree(procs) { rows.push(single_row(node.process, node.depth)) }
+        let hidden = std.u64.MAX
+        for node in process_tree(procs) {
+            if node.depth > hidden { continue }
+            let p = node.process
+            let folded = s.collapsed.contains("${p.pid}:${p.start}")
+            hidden = if folded { node.depth } else { std.u64.MAX }
+            rows.push(single_row(p, node.depth))
+        }
     } else if s.classic {
         for p in procs { rows.push(single_row(p, 0)) }
     } else {
@@ -68,19 +86,22 @@ priv fn task_rows(s: Dashboard) -> Vec<TaskRow> {
     rows
 }
 
-priv fn rebuild_rows(mut s: Dashboard) {
+fn rebuild_rows(mut s: Dashboard) {
     let rows = task_rows(s)
-    if s.selected < s.rows.len() {
+    if (!s.classic || s.follow || s.details) && s.selected < s.rows.len() {
         let old = s.rows[s.selected]
+        let found = false
         for i in 0..rows.len() {
             if rows[i].group != old.group { continue }
             let p = rows[i].members[0]
             let before = old.members[0]
             if (old.group && old.name == rows[i].name && before.uid == p.uid) || (!old.group && same_process(before,p)) {
+                found = true
                 s.selected = i
                 break
             }
         }
+        if !found { s.follow = false; s.details = false }
     }
     s.rows = move rows
     clamp_selection(mut s)
@@ -88,11 +109,26 @@ priv fn rebuild_rows(mut s: Dashboard) {
 
 pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
     s.cpu_history.push(snap.cpu.unwrap_or(-1.0))
-    s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[0].usage.unwrap_or(-1.0) })
+    if s.paused { snap.processes = std.mem.replace(mut s.snap.processes, []) }
+    if s.gpu_index >= snap.gpus.len() { s.gpu_index = 0 }
+    let gpu = if s.classic { s.gpu_index } else { 0u64 }
+    s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[gpu].usage.unwrap_or(-1.0) })
+    if s.iface >= snap.interfaces.len() { s.iface = 0 }
+    if s.snap.interfaces.len() == 0 {
+        for i in 0..snap.interfaces.len() {
+            if snap.interfaces[i].name != "lo" { s.iface = i; break }
+        }
+    }
+    let rate: Option<IoRates> = if s.iface < snap.net_rates.len() { snap.net_rates[s.iface] } else { .None }
+    if rate is .Some(r) {
+        s.rx_history.push(r.read_per_sec)
+        s.tx_history.push(r.write_per_sec)
+    } else { s.rx_history.push(-1.0); s.tx_history.push(-1.0) }
+    if s.rx_history.len() > 120 { s.rx_history.drop_front(1); s.tx_history.drop_front(1) }
     if s.cpu_history.len() > 120 {
         s.cpu_history.drop_front(1)
-        s.gpu_history.drop_front(1)
     }
+    if s.gpu_history.len() > 120 { s.gpu_history.drop_front(1) }
     s.snap = move snap
     rebuild_rows(mut s)
 }
@@ -147,7 +183,28 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
     s.message = ""
     if s.prompt != "" { prompt_key(mut s,key); return false }
     if s.help { s.help = false; return false }
+    if s.menu || s.options { return menu_key(mut s,key) }
     if key == "q" { return true }
+    if s.tree && s.selected < s.rows.len() && (key == " " || key == "+" || key == "-" || key == "=" || key == "E" || key == "C") {
+        let p = s.rows[s.selected].members[0]
+        let id = "${p.pid}:${p.start}"
+        if key == "E" {
+            if s.collapsed.len() > 0 { s.collapsed = Set.new() }
+            else { for row in s.snap.processes { let _ = s.collapsed.insert("${row.pid}:${row.start}") } }
+        } else if key == "C" {
+            for row in s.snap.processes {
+                if row.parent != p.pid { continue }
+                let child = "${row.pid}:${row.start}"
+                if !s.collapsed.remove(child) { let _ = s.collapsed.insert(move child) }
+            }
+        } else if key == "-" || (key == " " && !s.collapsed.contains(id)) {
+            let _ = s.collapsed.insert(move id)
+        } else { let _ = s.collapsed.remove(id) }
+        rebuild_rows(mut s)
+        return false
+    }
+    if s.classic && classic_key(mut s,key) { return false }
+    if s.classic && !s.show_proc && key != "v" && key != "?" && key != "h" && key != "f1" { return false }
     if key == "?" || key == "h" || key == "f1" { s.help = true; return false }
     if key == "/" || key == "f" { s.prompt = "filter"; s.input = s.filter.clone(); return false }
     if key == "t" || key == "k" || key == "s" || key == "N" {
@@ -158,7 +215,7 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
         else { prepare_action(mut s, if key == "t" { 15 } else { 9 }, 0) }
         return false
     }
-    if key == "v" { s.classic = !s.classic }
+    if key == "v" { s.classic = !s.classic; s.details = false; s.paused = false; s.follow = false }
     else if key == "e" { s.tree = !s.tree }
     else if key == "r" { s.reversed = !s.reversed }
     else if key == "delete" { s.filter = "" }
@@ -176,6 +233,14 @@ pub fn dashboard_key(mut s: Dashboard, key: str) -> bool {
             }
         }
     } else {
+        if key == "mouse_scroll_down" || key == "mouse_scroll_up" {
+            let down = key == "mouse_scroll_down"
+            s.scroll = if down { std.num.min(s.scroll + 3,s.rows.len().saturating_sub(s.page)) } else { s.scroll.saturating_sub(3) }
+            s.selected = std.num.max(s.scroll,std.num.min(s.selected,s.scroll + s.page - 1))
+            s.follow = false
+            return false
+        }
+        s.follow = false
         match key {
             "up" => { s.selected = s.selected.saturating_sub(1) },
             "down" => { s.selected += 1 },

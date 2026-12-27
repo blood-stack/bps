@@ -33,3 +33,31 @@ test "confirmation requires a visible prompt with room for the target count" {
     app.draw { mut v => draw_dashboard(mut state, mut v) }
     assert state.can_confirm && app.contains("SIGTERM")
 }
+
+test "runtime maps classic options, control keys and mouse rows" {
+    assert runtime_key(.Key { code: terminal.KEY_F1 + 1, mods:0, kind:terminal.KEY_PRESS }) == "f2"
+    assert runtime_key(.Key { code:'z', mods:terminal.MOD_CTRL, kind:terminal.KEY_PRESS }) == "ctrl_z"
+    let s = Screen { width:80, height:24 }
+    let rows: Vec<Process> = []
+    for i in 1..4 {
+        let p = Process { pid:i, parent:0, uid:1, name:"x$i", command:"x", state:"S", start:i,
+            threads:1, nice:0, rss:0, ticks:0, cpu:0.0 }
+        rows.push(move p)
+    }
+    dashboard_update(mut s.dashboard, Snapshot { processes: move rows })
+    let click = terminal.Event.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:8, col:5, mods:0 }
+    assert mouse_key(mut s, click) == "" && s.dashboard.selected == 1
+    assert mouse_key(mut s, click) == "enter"
+}
+
+test "classic menu and help override the live panels" {
+    let s = Screen {}
+    let app = tui.TestApp.new<Update>(80,24)
+    for key in ["v","m"] { assert !dashboard_key(mut s.dashboard,key) }
+    app.draw { mut v => draw_dashboard(mut s,mut v) }
+    assert app.contains("Options") && app.contains("Quit")
+    assert !dashboard_key(mut s.dashboard,"down")
+    assert !dashboard_key(mut s.dashboard,"enter")
+    app.draw { mut v => draw_dashboard(mut s,mut v) }
+    assert app.contains("Any key closes help")
+}
