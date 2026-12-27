@@ -1,0 +1,44 @@
+namespace bps
+
+test "parse multiple NVIDIA devices with independent unavailable values" {
+    let rows = parse_nvidia("NVIDIA GeForce GTX 1070, 15, 5049, 8192, 54, 39.32, 1632, 4006, 0\nGPU B, [N/A], 0, 1024, N/A, [Not Supported], 300, N/A, N/A\n")
+    assert rows.len() == 2 && rows[0].name == "NVIDIA GeForce GTX 1070"
+    assert rows[0].usage == .Some(15.0) && rows[0].temp == .Some(54.0)
+    assert rows[0].used == .Some(5294260224) && rows[0].total == .Some(8589934592)
+    assert rows[0].power == .Some(39.32) && rows[0].fan == .Some(0.0)
+    assert rows[0].core_mhz == .Some(1632.0) && rows[0].memory_mhz == .Some(4006.0)
+    assert rows[1].name == "GPU B" && rows[1].used == .Some(0)
+    assert rows[1].usage.is_none() && rows[1].temp.is_none() && rows[1].power.is_none()
+    assert rows[1].memory_mhz.is_none() && rows[1].fan.is_none()
+}
+
+test "ignore malformed rows and reject impossible NVIDIA readings" {
+    let rows = parse_nvidia("driver error\n,1,2,3,4,5,6,7,8\nGPU,101,18446744073709551615,-1,NaN,-1,error,inf,-1")
+    assert rows.len() == 1 && rows[0].usage.is_none() && rows[0].fan.is_none()
+    assert rows[0].used.is_none() && rows[0].total.is_none() && rows[0].power.is_none()
+    assert rows[0].temp.is_none() && rows[0].core_mhz.is_none() && rows[0].memory_mhz.is_none()
+}
+
+test "missing or unsuccessful NVIDIA helper yields no devices" {
+    provide { std.sys.SystemProcess } {
+        assert query_nvidia("/dev/null/missing-nvidia-smi").len() == 0
+        assert query_nvidia("/usr/bin/false").len() == 0
+    }
+}
+
+test "live NVIDIA devices match the driver name query when available" {
+    provide { std.sys.SystemProcess } {
+        let cmd = std.sys.command("nvidia-smi")
+        std.sys.arg(mut cmd, "--query-gpu=name")
+        std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
+        std.sys.timeout(mut cmd, 1_000_000_000)
+        let rows = read_nvidia()
+        if (try std.sys.Process.run(cmd)).ok() is .Some(output) {
+            let names = output.stdout.trim().lines()
+            assert rows.len() == names.len()
+            for i in 0..names.len() { assert rows[i].name == names[i] }
+        } else {
+            assert rows.len() == 0
+        }
+    }
+}

@@ -1,0 +1,41 @@
+namespace bps
+
+priv fn nvidia_value(text: str) -> Option<f64> {
+    let .Some(n) = (try std.num.parse_f64(text.trim())).ok() else { return .None }
+    if n.is_finite() && n >= 0.0 { .Some(n) } else { .None }
+}
+
+priv fn nvidia_bytes(text: str) -> Option<u64> {
+    let .Some(mib) = (try std.num.parse_u64(text.trim())).ok() else { return .None }
+    if mib > std.u64.MAX / 1048576 { return .None }
+    .Some(mib * 1048576)
+}
+
+fn parse_nvidia(text: str) -> Vec<GpuSample> {
+    let rows: Vec<GpuSample> = []
+    for line in text.lines() {
+        let fields = line.split(",")
+        if fields.len() != 9 || fields[0].trim().is_empty() { continue }
+        let usage = nvidia_value(fields[1])
+        if usage is .Some(n) && n > 100.0 { usage = .None }
+        rows.push(GpuSample {
+            name: fields[0].trim(), usage, used: nvidia_bytes(fields[2]), total: nvidia_bytes(fields[3]),
+            temp: nvidia_value(fields[4]), power: nvidia_value(fields[5]),
+            core_mhz: nvidia_value(fields[6]), memory_mhz: nvidia_value(fields[7]), fan: nvidia_value(fields[8])
+        })
+    }
+    rows
+}
+
+fn query_nvidia(program: str) -> Vec<GpuSample> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory,fan.speed")
+    std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
+    std.sys.timeout(mut cmd, 1_000_000_000)
+    let .Some(output) = (try std.sys.Process.run(cmd)).ok() else { return [] }
+    parse_nvidia(output.stdout)
+}
+
+pub fn read_nvidia() -> Vec<GpuSample> needs { std.sys.Process } {
+    query_nvidia("nvidia-smi")
+}

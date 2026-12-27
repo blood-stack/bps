@@ -1,0 +1,8 @@
+namespace bps
+
+/// GPU usage and fan in percent, VRAM in bytes, temperature in °C and power in watts.
+pub struct GpuSample {
+    pub name: str, pub usage: Option<f64>, pub used: Option<u64>, pub total: Option<u64>,
+    pub temp: Option<f64>, pub power: Option<f64>, pub core_mhz: Option<f64>,
+    pub memory_mhz: Option<f64>, pub fan: Option<f64>
+}
