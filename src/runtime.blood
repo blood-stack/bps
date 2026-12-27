@@ -10,7 +10,7 @@ fn gpu_vendors(names: str) -> Vendors {
 
 enum Request {
     Apply { action: PendingAction }, Interval { ms: u64 },
-    Inspect { detail: DetailQuery, vendors: Vendors }
+    Inspect { detail: DetailQuery, vendors: Vendors, sensors: SensorPrefs }
 }
 
 enum Update { Sample { snap: Snapshot, ms: u64 }, Outcome { result: ActionResult } }
@@ -62,11 +62,12 @@ fn network_rate(before: Vec<IoSample>, after: Vec<IoSample>, seconds: f64) -> Op
     if found { .Some(rates) } else { .None }
 }
 
-fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker, initial_ms: u64, initial_vendors: Vendors)
+fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, wake: terminal.Waker, initial_ms: u64, initial_vendors: Vendors, move prefs: SensorPrefs)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
     let interval = initial_ms
     let query = DetailQuery {}
     let vendors = initial_vendors
+    let energy: Option<f64> = .None
     let disks: Vec<IoSample> = []
     let cpu: Vec<CpuSample> = []
     let net: Vec<IoSample> = []
@@ -89,7 +90,8 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
         net = interfaces.clone()
         cpu = cores.clone()
         procs = update_cpu(procs, read_processes(), elapsed)
-        let sensors = read_sensors()
+        let sensors = read_sensors(prefs,energy,elapsed)
+        energy = sensors.energy
         let detail = read_detail(query, procs, sensors.uptime)
         let gpus: Vec<GpuSample> = if vendors.nvidia { read_nvidia() } else { [] }
         if vendors.amd { for gpu in move read_amd() { gpus.push(move gpu) } }
@@ -104,7 +106,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
         let _ = wake.wake()
         let delay = (interval * 1000000).saturating_sub(std.sys.Clock.now().saturating_sub(now))
         match move actions.recv_timeout(delay) {
-            .Ok(.Inspect { detail, vendors: enabled }) => { query = detail; vendors = enabled },
+            .Ok(.Inspect { detail, vendors: enabled, sensors }) => { query = detail; vendors = enabled; prefs = move sensors },
             .Ok(.Interval(ms)) => { interval = ms },
             .Ok(.Apply(pending)) => {
                 let result = confirm_action(pending.clone(), true)
@@ -118,6 +120,7 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
 }
 
 struct Screen {
+    prefs: SensorPrefs = SensorPrefs {},
     query: DetailQuery = DetailQuery {}, vendors: Vendors = Vendors { nvidia: true, amd: true, intel: true },
     dragging: bool = false, width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
     palette: Palette = Palette {}, tty: bool = false, mouse: bool = true, debug: bool = false,
@@ -193,6 +196,8 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     let initial_ms = state.dashboard.update_ms
     let initial_vendors = gpu_vendors(settings.values.lookup("shown_gpus") ?? "")
     state.vendors = initial_vendors
+    state.prefs = sensor_prefs(settings)
+    let initial_prefs = state.prefs.clone()
     let config = tui.RunConfig { title: "bps", mouse: state.mouse }
     let caps = terminal.caps_from_env()
     if state.tty { caps.color = .C16; caps.glyphs = .Ascii; caps.glyph_override = true }
@@ -211,12 +216,15 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     defer std.sync.Channel.release(move actions)
     let status = 1i32
     scope {
-        let worker = fork { collect_loop(out, actions, waker, initial_ms, initial_vendors) }
+        let worker = fork { collect_loop(out, actions, waker, initial_ms, initial_vendors, move initial_prefs.clone()) }
         status = tui.run(mut rt, mut state, config, wake, inbox,
             { mut s, mut v =>
                 let detail = detail_query(s.dashboard)
                 let vendors = gpu_vendors(s.settings.values.lookup("shown_gpus") ?? "")
-                if (detail != s.query || vendors != s.vendors) && actions.try_send(.Inspect { detail, vendors }).is_ok() {
+                let prefs = sensor_prefs(s.settings)
+                if (detail != s.query || vendors != s.vendors || prefs != s.prefs) &&
+                    actions.try_send(.Inspect { detail, vendors, sensors: prefs.clone() }).is_ok() {
+                    s.prefs = move prefs
                     s.query = detail
                     s.vendors = vendors
                 }

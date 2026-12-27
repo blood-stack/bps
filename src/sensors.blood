@@ -3,6 +3,9 @@ namespace bps
 pub struct Mount { pub path: str, pub kind: str, pub total: u64, pub used: u64, pub free: u64 }
 
 pub struct Sensors {
+    high_mhz: Option<f64> = .None, core_temp: Map<str,f64> = Map.new(),
+    energy: Option<f64> = .None, watts: Option<f64> = .None,
+    battery_watts: Option<f64> = .None, remaining: Option<u64> = .None,
     pub temp: Option<f64> = .None, pub mhz: Option<f64> = .None,
     pub battery: Option<f64> = .None, pub battery_status: str = "",
     pub uptime: Option<f64> = .None, pub load: Vec<f64> = [],
@@ -18,45 +21,164 @@ priv fn sensor_number(text: str) -> Option<f64> {
     if n.is_finite() && n >= 0.0 { .Some(n) } else { .None }
 }
 
-priv fn cpu_mhz() -> Option<f64> needs { std.sys.Fs } {
-    let khz = sensor_text("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
-    if sensor_number(khz) is .Some(n) && n > 0.0 { return .Some(n / 1000.0) }
-    for line in sensor_text("/proc/cpuinfo").lines() {
-        if line.starts_with("cpu MHz") && (try std.text.split_once(line, ":")).ok() is .Some(pair) {
-            return sensor_number(pair.after.trim())
-        }
-    }
-    .None
+@derive(std.Eq)
+struct SensorPrefs {
+    mode: str = "first", sensor: str = "Auto", battery: str = "Auto", mapping: str = "",
+    temperature: bool = true, cores: bool = true, power: bool = true, pcie: bool = true
 }
 
-priv fn cpu_temp() -> Option<f64> needs { std.sys.Fs } {
-    for root in ["/sys/class/hwmon", "/sys/class/thermal"] {
+fn sensor_prefs(c: Config) -> SensorPrefs {
+    SensorPrefs {
+        mode: if c.values.lookup("show_cpu_freq") == .Some("false") { "" } else { c.values.lookup("freq_mode") ?? "first" },
+        sensor: c.values.lookup("cpu_sensor") ?? "Auto",
+        battery: if c.values.lookup("show_battery") == .Some("false") { "" } else { c.values.lookup("selected_battery") ?? "Auto" },
+        mapping: c.values.lookup("cpu_core_map") ?? "",
+        temperature: c.values.lookup("check_temp") != .Some("false"),
+        cores: c.values.lookup("show_coretemp") != .Some("false"),
+        power: c.values.lookup("show_cpu_watts") != .Some("false"),
+        pcie: c.values.lookup("nvml_measure_pcie_speeds") != .Some("false")
+    }
+}
+
+priv fn cpu_mhz(mut s: Sensors, mode: str) needs { std.sys.Fs } {
+    if mode.is_empty() { return }
+    let root = "/sys/devices/system/cpu/cpufreq"
+    let values: Vec<f64> = []
+    if mode == "first" {
+        if sensor_number(sensor_text("$root/policy0/scaling_cur_freq")) is .Some(n) && n > 0.0 {
+            s.mhz = .Some(n / 1000.0)
+            return
+        }
+    } else {
         let entries = std.sys.Fs.list(root) ?? []
         for entry in entries {
-            let path = std.path.join(root, entry.name)
-            let hw = entry.name.starts_with("hwmon")
-            let name = sensor_text(if hw { "$path/name" } else { "$path/type" })
-            if name != "coretemp" && name != "k10temp" && name != "zenpower"
-                && name != "x86_pkg_temp" && name != "cpu-thermal" { continue }
-            let value = sensor_text(if hw { "$path/temp1_input" } else { "$path/temp" })
-            if sensor_number(value) is .Some(t) && t <= 200000.0 { return .Some(t / 1000.0) }
+            if !entry.name.starts_with("policy") { continue }
+            if sensor_number(sensor_text("$root/${entry.name}/scaling_cur_freq")) is .Some(n) && n > 0.0 {
+                values.push(n / 1000.0)
+            }
         }
     }
-    .None
+    if values.len() == 0 {
+        for line in sensor_text("/proc/cpuinfo").lines() {
+            if !line.starts_with("cpu MHz") { continue }
+            let .Some(pair) = (try std.text.split_once(line, ":")).ok() else { continue }
+            if sensor_number(pair.after.trim()) is .Some(n) && n > 0.0 { values.push(n) }
+        }
+    }
+    if values.len() == 0 { return }
+    let low = values[0]
+    let high = low
+    let total = 0.0
+    for n in values { low = std.num.min(low,n); high = std.num.max(high,n); total += n }
+    s.mhz = .Some(match mode {
+        "average" => total / values.len().to_f64(),
+        "lowest" | "range" => low,
+        "highest" => high,
+        _ => values[0],
+    })
+    if mode == "range" { s.high_mhz = .Some(high) }
 }
 
-priv fn read_battery(mut s: Sensors) needs { std.sys.Fs } {
+priv fn cpu_temp(mut s: Sensors, prefs: SensorPrefs) needs { std.sys.Fs } {
+    let root = "/sys/class/hwmon"
+    let entries = std.sys.Fs.list(root) ?? []
+    let selected: Option<f64> = .None
+    let physical: Map<str,f64> = Map.new()
+    for entry in entries {
+        let path = std.path.join(root,entry.name)
+        let name = sensor_text("$path/name")
+        let cpu = name == "coretemp" || name == "k10temp" || name == "zenpower"
+        if !cpu && !prefs.sensor.starts_with("$name/") { continue }
+        let files = std.sys.Fs.list(path) ?? []
+        for file in files {
+            let f = file.name
+            if !f.starts_with("temp") || !f.ends_with("_input") { continue }
+            let base = f[0..f.len()-6].clone()
+            let label = sensor_text("$path/${base}_label")
+            if label.is_empty() { label = base.clone() }
+            let .Some(t) = sensor_number(sensor_text("$path/$f")) else { continue }
+            if t > 200000.0 { continue }
+            let c = t / 1000.0
+            if prefs.sensor == "$name/$label" { selected = .Some(c) }
+            if !cpu { continue }
+            if base == "temp1" && s.temp.is_none() || label.starts_with("Package id") || label == "Tdie" { s.temp = .Some(c) }
+            if prefs.cores && label.starts_with("Core ") { physical.insert(label[5..label.len()].clone(), c) }
+        }
+    }
+    if selected.is_some() { s.temp = selected }
+    if s.temp.is_none() {
+        let zones = std.sys.Fs.list("/sys/class/thermal") ?? []
+        for zone in zones {
+            let path = std.path.join("/sys/class/thermal",zone.name)
+            let kind = sensor_text("$path/type")
+            if kind != "x86_pkg_temp" && kind != "cpu-thermal" { continue }
+            if sensor_number(sensor_text("$path/temp")) is .Some(t) && t <= 200000.0 { s.temp = .Some(t / 1000.0); break }
+        }
+    }
+    if physical.len() == 0 { return }
+    s.core_temp = physical.clone()
+    let id = ""
+    for line in sensor_text("/proc/cpuinfo").lines() {
+        if !line.starts_with("processor") && !line.starts_with("core id") { continue }
+        let .Some(pair) = (try std.text.split_once(line, ":")).ok() else { continue }
+        if line.starts_with("processor") { id = pair.after.trim() }
+        else if physical.lookup(pair.after.trim()) is .Some(t) { s.core_temp.insert(id.clone(),t) }
+    }
+    for pair in prefs.mapping.split_whitespace() {
+        let fields = pair.split(":")
+        if fields.len() == 2 && physical.lookup(fields[1]) is .Some(t) { s.core_temp.insert(fields[0].clone(),t) }
+    }
+}
+
+priv fn battery_power(mut s: Sensors,path: str) needs { std.sys.Fs } {
+    let power = sensor_number(sensor_text("$path/power_now"))
+    let current = sensor_number(sensor_text("$path/current_now"))
+    if power.is_none() && current is .Some(a) && sensor_number(sensor_text("$path/voltage_now")) is .Some(v) {
+        power = .Some(a * v / 1000000.0)
+    }
+    if power is .Some(w) && w.is_finite() { s.battery_watts = .Some(w / 1000000.0) }
+    let charging = s.battery_status == "Charging"
+    if !charging && s.battery_status != "Discharging" { return }
+    let time = if charging { "time_to_full_now" } else { "time_to_empty_now" }
+    if sensor_number(sensor_text("$path/$time")) is .Some(t) && t > 0.0 && t < 4294967295.0 {
+        s.remaining = .Some(t.to_u64())
+        return
+    }
+    for unit in ["energy","charge"] {
+        let rate = if unit == "energy" { power } else { current }
+        let .Some(n) = rate else { continue }
+        if n <= 0.0 { continue }
+        let .Some(amount) = sensor_number(sensor_text("$path/${unit}_now")) else { continue }
+        let left = amount
+        if charging {
+            let .Some(full) = sensor_number(sensor_text("$path/${unit}_full")) else { continue }
+            left = full - amount
+        }
+        let seconds = 3600.0 * left / n
+        if seconds > 0.0 && seconds < 4294967295.0 { s.remaining = .Some(seconds.to_u64()); return }
+    }
+}
+
+priv fn read_battery(mut s: Sensors, selected: str) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list("/sys/class/power_supply") ?? []
+    let chosen = ""
+    let have_battery = false
     for entry in entries {
         let path = std.path.join("/sys/class/power_supply", entry.name)
         let kind = sensor_text("$path/type")
         if kind != "Battery" && kind != "UPS" { continue }
+        if entry.name != selected && (have_battery || kind == "UPS" && !chosen.is_empty()) { continue }
         if sensor_text("$path/scope") == "Device" || sensor_text("$path/present") == "0" { continue }
         if sensor_number(sensor_text("$path/capacity")) is .Some(n) && n <= 100.0 {
             s.battery = .Some(n)
-            s.battery_status = sensor_text("$path/status")
-            return
+            chosen = path.clone()
+            have_battery = kind == "Battery"
+            if entry.name == selected { break }
         }
+    }
+    if !chosen.is_empty() {
+        s.battery_status = sensor_text("$chosen/status")
+        battery_power(mut s,chosen)
     }
 }
 
@@ -114,8 +236,16 @@ priv fn read_zfs(mut s: Sensors) needs { std.sys.Fs } {
     }
 }
 
-pub fn read_sensors() -> Sensors needs { std.sys.Fs, std.sys.Process } {
-    let s = Sensors { temp: cpu_temp(), mhz: cpu_mhz(), mounts: read_mounts() }
+pub fn read_sensors(prefs: SensorPrefs, previous: Option<f64>, elapsed: f64) -> Sensors needs { std.sys.Fs, std.sys.Process } {
+    let s = Sensors { mounts: read_mounts() }
+    cpu_mhz(mut s,prefs.mode)
+    if prefs.temperature { cpu_temp(mut s,prefs) }
+    if prefs.power {
+        s.energy = sensor_number(sensor_text("/sys/class/powercap/intel-rapl:0/energy_uj"))
+        if previous is .Some(before) && s.energy is .Some(now) && now >= before && elapsed > 0.0 {
+            s.watts = .Some((now - before) / 1000000.0 / elapsed)
+        }
+    }
     let uptime = sensor_text("/proc/uptime").split_whitespace()
     if uptime.len() > 0 { s.uptime = sensor_number(uptime[0]) }
     let load = sensor_text("/proc/loadavg").split_whitespace()
@@ -125,7 +255,7 @@ pub fn read_sensors() -> Sensors needs { std.sys.Fs, std.sys.Process } {
             s.load.push(n)
         }
     }
-    read_battery(mut s)
+    if !prefs.battery.is_empty() { read_battery(mut s,prefs.battery) }
     read_zfs(mut s)
     s
 }

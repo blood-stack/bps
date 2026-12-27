@@ -3,7 +3,12 @@ namespace bps
 fn cpu_label(s: Dashboard) -> str {
     let snap = s.snap
     let text = ""
-    if s.metrics.lookup("show_cpu_freq") != .Some("false") && snap.sensors.mhz is .Some(mhz) { text.push(" ${dash_decimal(mhz / 1000.0)} GHz") }
+    if s.metrics.lookup("show_cpu_freq") != .Some("false") && snap.sensors.mhz is .Some(mhz) {
+        text.push(" ${dash_decimal(mhz / 1000.0)}")
+        if snap.sensors.high_mhz is .Some(high) { text.push("–${dash_decimal(high / 1000.0)}") }
+        text.push(" GHz")
+    }
+    if s.metrics.lookup("show_cpu_watts") != .Some("false") && snap.sensors.watts is .Some(w) { text.push("  ${dash_decimal(w)} W") }
     if s.metrics.lookup("check_temp") != .Some("false") && snap.sensors.temp is .Some(temp) { text.push("  ${metric_temp(s,temp)}") }
     let cores = snap.cpu_cores.len().saturating_sub(1)
     if cores > 0 { text.push("  $cores logical CPUs") }
@@ -64,7 +69,13 @@ priv fn cpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
         let minutes = seconds.to_u64() / 60
         title.push(" · Up ${minutes / 60}h ${minutes % 60}m")
     }
-    if s.metrics.lookup("show_battery") != .Some("false") && sensors.battery is .Some(bat) { title.push(" · ${dash_percent(bat)} ${sensors.battery_status}") }
+    if s.metrics.lookup("show_battery") != .Some("false") && sensors.battery is .Some(bat) {
+        title.push(" · ${dash_percent(bat)} ${sensors.battery_status}")
+        if s.metrics.lookup("show_battery_watts") != .Some("false") && sensors.battery_watts is .Some(watts) {
+            title.push(" ${dash_decimal(watts)} W")
+        }
+        if sensors.remaining is .Some(t) { title.push(" ${t / 3600}h ${t / 60 % 60}m") }
+    }
     let load = " Load"
     for n in sensors.load { load.push(" ${dash_decimal(n)}") }
     if sensors.load.len() == 0 { load.push(" —") }
@@ -74,7 +85,9 @@ priv fn cpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
     let cols = std.num.max(1u64,(count + capacity - 1) / capacity)
     let rows = (count + cols - 1) / cols
     let inside = w.saturating_sub(2)
-    let stats = std.num.min(inside,std.num.max(inside / 2, std.num.max(29u64,cols * 10)))
+    let thermal = s.metrics.lookup("check_temp") != .Some("false") && s.metrics.lookup("show_coretemp") != .Some("false") && sensors.core_temp.len() > 0
+    let min_cell = if thermal && cols * 17 <= inside { 17u64 } else { 10u64 }
+    let stats = std.num.min(inside,std.num.max(inside / 2, std.num.max(29u64,cols * min_cell)))
     let chart = inside - stats
     let cell = std.num.max(9u64, stats / cols)
     let lines: Vec<str> = [dash_title(title,w)]
@@ -98,7 +111,8 @@ priv fn cpu_panel(s: Dashboard, w: u64, h: u64) -> Vec<str> {
                 let id = if i + 1 < s.snap.cpu_cores.len() { s.snap.cpu_cores[i+1].name.replace("cpu", "") } else { "$i" }
                 let label = " C$id $usage"
                 let meter = ""
-                if cell >= 14 && value >= 0.0 {
+                if thermal && cell >= 16 && sensors.core_temp.lookup(id) is .Some(c) { meter = metric_temp(s,c) }
+                else if cell >= 14 && value >= 0.0 {
                     let size = cell - 10
                     let filled = (std.num.min(value,100.0) * size.to_f64() / 100.0).to_u64()
                     meter = "${std.text.repeat("■",filled)}${std.text.repeat("·",size.saturating_sub(filled))}"
