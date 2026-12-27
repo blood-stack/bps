@@ -150,7 +150,7 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | [x] | sampling | src/cpu, memory, io → counter deltas and snapshots | scripts/check | feat: implement sampling |
 | [x] | processes | processes → PID snapshots and trees | scripts/check | feat: implement processes |
 | [x] | group-actions | groups → frozen targets and outcomes | scripts/check | feat: implement group-actions |
-| [ ] | gpu | gpu → optional device readings | blood test gpu_tests.blood | feat: implement gpu |
+| [x] | gpu | gpu → optional device readings | scripts/check | feat: implement gpu |
 | [ ] | dashboard | dashboard → compact frame and keys | blood test dashboard_tests.blood | feat: implement dashboard |
 | [ ] | classic | classic → full frame and navigation | blood test classic_tests.blood | feat: implement classic |
 | [ ] | configuration | config → settings and CLI | blood test config_tests.blood | feat: implement configuration |
@@ -167,3 +167,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - 14 tests passed, including live procfs. Six unwired exports await dashboard and classic integration. Full lint required for acceptance.
 - 26 tests passed. Linux ELF64 little-endian auxv, literal filters, numeric UID and total-tick ranking. Regex, usernames and lifetime CPU remain open.
 - 35 tests passed. Ten disposable children survived cancellation, then one PID and the remaining group received SIGTERM. Identity rechecked before action. PID reuse race remains.
+- 43 tests passed. GTX 1070 matched live driver. AMD sysfs and Intel helper fixtures only. Missing vendor metrics remain unavailable.
