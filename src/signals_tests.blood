@@ -12,10 +12,10 @@ test "protected and impossible PIDs are skipped" {
 }
 
 test "one disposable child survives stale targets, changes priority and receives SIGTERM" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let child = std.sys.spawn_stdin(std.sys.command("/usr/bin/cat"))?
         let pid = child.pid().to_u64()
-        let .Some(target) = read_process(pid) else { child.abort(); assert false; return }
+        let .Some(target) = wait_for_cat(pid, "S") else { child.abort(); assert false; return }
         let stale = target.clone()
         stale.start += 1
         let skip = apply_target(stale, 15, 0)
@@ -25,10 +25,12 @@ test "one disposable child survives stale targets, changes priority and receives
         let changed = apply_target(target, 0, 19)
         let current = read_process(pid)
         let sent = apply_target(target, 15, 0)
+        if wait_for_cat(pid, "Z").is_none() { child.abort(); assert false; return }
+        let stale_exit = apply_target(target, 15, 0)
         let status = child.close_exit()?
         assert skip == 0 && invalid == -1 && below == -1 && above == -1
         assert changed == 1 && current is .Some(p) && p.nice == 19
         assert sent == 1 && status == std.sys.Exit.Signal { number: 15 }
-        assert apply_target(target, 15, 0) == 0
+        assert stale_exit == 0
     }
 }

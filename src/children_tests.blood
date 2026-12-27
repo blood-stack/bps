@@ -1,0 +1,53 @@
+namespace bps
+
+test "ten owned children survive cancellation then terminate individually and as a group" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let rows: Vec<Process> = []
+        let result = exercise_children(mut rows)
+        assert result == "ok"
+    }
+}
+
+// A new PID can still have the launcher's name until exec completes.
+fn wait_for_cat(pid: u64, state: str) -> Option<Process> needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100 {
+        if read_process(pid) is .Some(p) && p.name == "cat" && p.state == state { return .Some(move p) }
+        std.time.sleep(std.time.millis(1))
+    }
+    .None
+}
+
+// Each frame owns one pipe and reaps its child before reporting any failure.
+priv fn exercise_children(mut rows: Vec<Process>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(child) = (try std.sys.spawn_stdin(std.sys.command("/usr/bin/cat"))).ok() else { return "spawn" }
+    let .Some(p) = wait_for_cat(child.pid().to_u64(), "S") else { child.abort(); return "read" }
+    rows.push(move p)
+    let last = rows.len() == 10
+    let ok = if last { cancel_then_select(rows) } else { exercise_children(mut rows) }
+    if ok != "ok" { child.abort(); return ok }
+    // Closing stdin too early lets cat exit on EOF instead of SIGTERM.
+    if wait_for_cat(child.pid().to_u64(), "Z").is_none() { child.abort(); return "wait for exit" }
+    let .Some(status) = (try child.close_exit()).ok() else { return "close" }
+    if status != (std.sys.Exit.Signal { number: 15 }) { return "exit" }
+    if !last { return "ok" }
+
+    // The tenth child has been reaped. Never include its PID in the next signal.
+    let _ = rows.try_pop()
+    let .Some(group) = freeze_action(rows, 15, 0) else { return "freeze nine" }
+    if confirm_action(move group, true).sent == 9 { "ok" } else { "signal nine" }
+}
+
+priv fn cancel_then_select(rows: Vec<Process>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let groups = group_tasks(rows)
+    if groups.len() != 1 || groups[0].name != "cat" || groups[0].members.len() != 10 { return "group" }
+    let .Some(group) = freeze_action(groups[0].members, 15, 0) else { return "freeze ten" }
+    let canceled = confirm_action(move group, false)
+    if canceled.sent != 0 || canceled.failed != 0 || canceled.skipped != 0 { return "cancel" }
+    for i in 0..10 {
+        if groups[0].members[i].pid != rows[i].pid { return "order" }
+        let .Some(current) = read_process(rows[i].pid) else { return "read after cancel" }
+        if !same_process(rows[i], current) || current.state == "Z" { return "identity" }
+    }
+    let .Some(single) = freeze_action([rows[9].clone()], 15, 0) else { return "freeze single" }
+    if confirm_action(move single, true).sent == 1 { "ok" } else { "signal one" }
+}
