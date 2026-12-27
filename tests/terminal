@@ -1,23 +1,88 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-socket=bps-test-$$
-session() { tmux -L "$socket" "$@"; }
-trap 'session kill-server 2>/dev/null || true' EXIT
+home=$(mktemp -d)
+export HOME="$home" XDG_CONFIG_HOME="$home/.config"
+unset NO_COLOR
+export COLORTERM=truecolor
+session() { tmux -f /dev/null -S "$home/tmux" "$@"; }
+cleanup() {
+    session kill-server 2>/dev/null || true
+    rm -r -- "$home"
+}
+trap cleanup EXIT
 wait_for() {
     for _ in $(seq 1 100); do
         if session capture-pane -p | grep -Fq "$1"; then return; fi
         sleep 0.05
     done
+    printf 'Missing terminal text: %s\n' "$1" >&2
     session capture-pane -p >&2
     exit 1
 }
+check_background() {
+    # Ignore RGB/indexed foreground payloads before inspecting SGR background codes.
+    awk '
+        {
+            while (match($0, /\033\[[0-9;]*m/)) {
+                code = substr($0, RSTART+2, RLENGTH-3)
+                $0 = substr($0, RSTART+RLENGTH)
+                gsub(/38;2;[0-9]+;[0-9]+;[0-9]+|38;5;[0-9]+/, "38", code)
+                if (code ~ /(^|;)(4[0-8]|10[0-7]|7)(;|$)/) exit 1
+                if (code ~ /(^|;)(3[0-8]|9[0-7])(;|$)/) color = 1
+            }
+        }
+        END { if (!color) exit 1 }
+    ' "$1" || { printf 'Expected foreground colors and terminal-default backgrounds in %s\n' "$1" >&2; exit 1; }
+}
+session new-session -d -x 100 -y 30 bash --noprofile --norc -i
+# Two same-name children owned by this isolated tmux server.
+name=pty$$
+ln -s /usr/bin/sleep "$home/$name"
+first=$(session new-window -dP -F '#{pane_pid}' "$home/$name" 60)
+second=$(session new-window -dP -F '#{pane_pid}' "$home/$name" 60)
 # shellcheck disable=SC2016
-session new-session -d -x 100 -y 30 sh -c 'before=$(stty -g); build/bps && test "$before" = "$(stty -g)" && echo restored; sleep 10'
+session send-keys 'before=$(stty -g); TERM=xterm-256color build/bps -u 250' Enter
 wait_for 'CPU'
-session send-keys / b p s Enter
-wait_for '/ bps'
+session send-keys / "$name" Enter
+wait_for "/ $name"
+wait_for '×2'
+session capture-pane -ep > "$home/compact"
+# SGR mouse coordinates are one-based. Expand the group and select its first child.
+session send-keys -l "$(printf '\033[<0;5;8M\033[<0;5;8m')"
+wait_for "❯▾ $name"
+session send-keys -l "$(printf '\033[<0;5;9M\033[<0;5;9m')"
+wait_for "❯    $name"
+session send-keys t
+wait_for 'SIGTERM ×1?'
+session capture-pane -p | grep -Eq "PID ($first|$second) "
+session send-keys n
+wait_for 'Enter Expand'
+session send-keys Home t
+wait_for 'SIGTERM ×2?'
+session send-keys n
+wait_for 'Enter Expand'
+test "$(cat "/proc/$first/comm")" = "$name"
+test "$(cat "/proc/$second/comm")" = "$name"
 session resize-window -x 52 -y 12
 wait_for 'Applica      UID'
+session resize-window -x 100 -y 30
+wait_for 'Application'
+session send-keys v
+wait_for 'Processes ·'
+session capture-pane -ep > "$home/classic"
+session send-keys C-z
+wait_for 'Stopped'
+# shellcheck disable=SC2016
+session send-keys 'test "$before" = "$(stty -g)" && echo tty-"suspended"' Enter
+wait_for tty-suspended
+session send-keys fg Enter
+wait_for 'Processes ·'
 session send-keys C-c
-wait_for restored
+wait_for 'bash-'
+# shellcheck disable=SC2016
+session send-keys 'test "$?" = 0 && test "$before" = "$(stty -g)" && echo tty-"restored"' Enter
+wait_for tty-restored
+test ! -e "$XDG_CONFIG_HOME/bps/bps.conf"
+check_background "$home/compact"
+check_background "$home/classic"

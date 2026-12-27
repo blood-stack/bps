@@ -192,6 +192,8 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     if state.tty { caps.color = .C16; caps.glyphs = .Ascii; caps.glyph_override = true }
     else if cli.low_color || settings.values.lookup("truecolor") == .Some("false") { caps.color = .C256 }
     let rt = tui.Runtime.new<Update>(80, 24, ui.tokens.Theme.Dark, caps, config)
+    // The built-in dark theme paints an opaque base even with foreground-only text.
+    rt.set_theme(tui.Theme { depth: caps.color })
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let waker = wake.waker()
