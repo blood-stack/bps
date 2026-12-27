@@ -4,5 +4,5 @@ cd "$(dirname "$0")/.."
 scripts/parity
 scripts/check
 tests/terminal
-tests/performance .ref/btop/bin/btop
-tests/differential .ref/btop/bin/btop --strict
+tests/performance .ref/btop/bin14/btop
+tests/differential .ref/btop/bin14/btop --strict

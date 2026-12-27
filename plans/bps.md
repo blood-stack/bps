@@ -173,3 +173,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - 83 tests, clean lint, build, install, PTY passed. All settings parse. Runtime subset and five foreground roles. Pinned build failed on GCC 13, release comparison uses 1.4.8+87bb161.
 - Strict acceptance failed on classic geometry, F2 ordering, legacy help alias and extra defaults. Keep required aliases and GPU settings. Match layout and menu, then rerun. Cutover blocked.
 - Rerun passed 94 tests and matched classic heading geometry and F2 selection. Strict comparison still flags the required extra settings and alias. The full runtime matrix and pinned GPU comparison remain incomplete.
+- Pinned GPU reference built with Clang 19 and GCC 14 headers. 109 tests passed with clean lint, release and PTY checks. All 89 defaults match. Strict comparison still reports classic and the legacy help alias. Cutover remains blocked.

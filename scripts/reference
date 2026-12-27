@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/parity
+test -f .ref/gcc14/usr/include/c++/14/ranges
+make -C .ref/btop -j2 CXX=clang++-19 BUILDDIR=obj14 TARGETDIR=bin14 BUILD_TYPE=Debug \
+    CXXFLAGS='-nostdinc++ -isystem ../gcc14/usr/include/c++/14 -isystem ../gcc14/usr/include/x86_64-linux-gnu/c++/14' GPU_SUPPORT=true
+.ref/btop/bin14/btop --version

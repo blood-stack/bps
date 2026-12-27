@@ -18,6 +18,8 @@ The normal run exited 0 and the strict run exited 1. All 13 CLI exit checks matc
 | Help aliases | `--force-utf` | Also advertises legacy `--utf-force` |
 | Defaults | 77 settings | 12 additional GPU keys and `classic` |
 
-After layout and menu changes, both process headings start on row 12 at 120×32. Both F2 menus start on Color theme. The strict run now reports two differences, both listed above. Extra keys and aliases are required by the plan. The comparison does not establish full runtime parity.
+The GPU-disabled comparison uses an empty shown_gpus list for bps. Both headings start on row 12 at 120×32. For the pinned GPU build, both start on row 13. Both F2 menus start on Color theme. The strict run still flags extra keys and aliases required by the plan. The comparison does not establish full runtime parity.
+
+Run `scripts/reference` using Clang 19 and the Ubuntu libstdc++-14-dev headers extracted under .ref/gcc14. The build uses the pinned source and enables GPU support. Run `tests/differential .ref/btop/bin14/btop` to compare all 89 defaults. The only extra setting in this comparison is classic.
 
 Frame checks compare selected labels and positions. They omit dynamic values, process names, terminal colors, graph pixels and mouse behavior. The CPU panel height can vary with hardware. This baseline came from a 12-logical-CPU host. No GPU runtime comparison or process action is performed.
