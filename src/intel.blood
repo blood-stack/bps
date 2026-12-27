@@ -1,0 +1,73 @@
+namespace bps
+
+priv fn intel_number(obj: std.json.Value, key: str) -> Option<f64> {
+    let .Some(v) = obj.get_view(key) else { return .None }
+    let .Some(n) = v.as_f64() else { return .None }
+    if n >= 0.0 { .Some(n) } else { .None }
+}
+
+fn intel_sample(card: str, text: str) -> GpuSample {
+    let sample = GpuSample {
+        name: "Intel GPU ($card)", usage: .None, used: .None, total: .None, temp: .None,
+        power: .None, core_mhz: .None, memory_mhz: .None, fan: .None
+    }
+    // intel_gpu_top streams an array and only closes it on a clean exit.
+    let raw = text.trim()
+    let json = if raw.ends_with("}") { "$raw]" } else { raw.clone() }
+    let .Some(data) = (try std.json.Value.parse(json)).ok() else { return sample }
+    if data.len() == 0 { return sample }
+    let .Some(last) = data.at_view(data.len() - 1) else { return sample }
+    if last.get_view("power") is .Some(power) { sample.power = intel_number(power, "GPU") }
+    if last.get_view("frequency") is .Some(freq) { sample.core_mhz = intel_number(freq, "actual") }
+    if last.get_view("engines") is .Some(engines) && engines is .Object { keys: _, values } {
+        for i in 0..values.len() {
+            if intel_number(values.get(i), "busy") is .Some(n) && n <= 100.0 && n > sample.usage.unwrap_or(-1.0) {
+                sample.usage = .Some(n)
+            }
+        }
+    }
+    sample
+}
+
+priv fn intel_top(card: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = "/usr/bin/intel_gpu_top"
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    let cmd = std.sys.command(path)
+    for arg in ["-J", "-s", "100", "-d", "drm:/dev/dri/$card"] { std.sys.arg(mut cmd, arg) }
+    // run_batch retains captured stdout when the sampling deadline expires.
+    std.sys.timeout(mut cmd, 350_000_000)
+    let output = std.sys.run_batch([move cmd], 1) ?? []
+    if output.len() == 1 { output[0].stdout.clone() } else { "" }
+}
+
+pub fn read_intel() -> Vec<GpuSample> needs { std.sys.Fs, std.sys.Process } {
+    let cards: Vec<GpuSample> = []
+    for entry in (std.sys.Fs.list("/sys/class/drm") ?? []) {
+        let card = entry.name
+        let .Some(id) = (try std.text.strip_prefix(card, "card")).ok() else { continue }
+        if (try std.num.parse_u32(id)).ok().is_none() { continue }
+        let root = "/sys/class/drm/$card"
+        let vendor = std.sys.Fs.read_text("$root/device/vendor") ?? ""
+        if vendor.trim() != "0x8086" { continue }
+        let sample = intel_sample(card, intel_top(card))
+        if sample.core_mhz.is_none() {
+            for file in ["gt_act_freq_mhz", "device/tile0/gt0/freq0/act_freq"] {
+                let mhz = std.sys.Fs.read_text("$root/$file") ?? ""
+                if (try std.num.parse_u64(mhz.trim())).ok() is .Some(n) {
+                    sample.core_mhz = .Some(n.to_f64())
+                    break
+                }
+            }
+        }
+        let hwmon = "$root/device/hwmon"
+        for sensor in (std.sys.Fs.list(hwmon) ?? []) {
+            let temp = std.sys.Fs.read_text("$hwmon/${sensor.name}/temp2_input") ?? ""
+            if (try std.num.parse_i64(temp.trim())).ok() is .Some(mc) {
+                sample.temp = .Some(mc.to_f64() / 1000.0)
+                break
+            }
+        }
+        cards.push(move sample)
+    }
+    cards
+}

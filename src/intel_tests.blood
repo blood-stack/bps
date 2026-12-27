@@ -1,0 +1,40 @@
+namespace bps
+
+test "intel_gpu_top takes the latest maximum engine usage, GPU watts and actual MHz" {
+    let text = "[{\"engines\":{\"Render\":{\"busy\":95}}},{\"engines\":{\"Render/3D\":{\"busy\":12.3},\"Video\":{\"busy\":32.4}},\"power\":{\"GPU\":4.2,\"Package\":30},\"frequency\":{\"actual\":750}}"
+    let sample = intel_sample("card0", text)
+    assert sample.usage == .Some(32.4)
+    assert sample.power == .Some(4.2)
+    assert sample.core_mhz == .Some(750.0)
+}
+
+test "intel metrics preserve idle and reject missing or invalid data" {
+    let idle = intel_sample("card1", "[{\"engines\":{\"Copy\":{\"busy\":0}}}]")
+    assert idle.usage == .Some(0.0)
+    for bad in ["", "denied", "[]", "[{\"engines\":{\"Copy\":{\"busy\":120}},\"power\":{\"GPU\":-2}}]"] {
+        let sample = intel_sample("card1", bad)
+        assert sample.usage.is_none() && sample.power.is_none() && sample.core_mhz.is_none()
+    }
+}
+
+test "Intel sysfs skips connectors and foreign cards without requiring a helper" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        assert read_intel().len() == 0
+        for card in ["card0", "card1", "card1-DP-1", "card2"] {
+            let root = "/sys/class/drm/$card"
+            std.sys.Fs.make_dir_all("$root/device")?
+            std.sys.write_text("$root/device/vendor", "0x8086\n")?
+        }
+        std.sys.write_text("/sys/class/drm/card0/device/vendor", "0x10de")?
+        std.sys.write_text("/sys/class/drm/card1/gt_act_freq_mhz", "650\n")?
+        std.sys.Fs.make_dir_all("/sys/class/drm/card1/device/hwmon/hwmon3")?
+        std.sys.write_text("/sys/class/drm/card1/device/hwmon/hwmon3/temp2_input", "56700")?
+        let samples = read_intel()
+        assert samples.len() == 2
+        for s in samples {
+            assert s.usage.is_none() && s.total.is_none() && s.used.is_none()
+            if s.name.contains("card1") { assert s.core_mhz == .Some(650.0) && s.temp == .Some(56.7) }
+            else { assert s.name.contains("card2") && s.core_mhz.is_none() }
+        }
+    }
+}
