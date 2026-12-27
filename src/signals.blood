@@ -1,0 +1,25 @@
+namespace bps
+
+/// Returns 1 on success, 0 for a protected or stale target, and -1 on failure.
+pub fn apply_target(target: Process, signal: i64, priority: i64) -> i64 needs { std.sys.Fs, std.sys.Process } {
+    let pid = target.pid
+    if pid <= 1 || pid > std.sys.PID_MAX || pid == std.sys.Process.pid().to_u64() { return 0 }
+    if signal < 0 || signal > 64 || (signal == 0 && (priority < -20 || priority > 19)) { return -1 }
+    let .Some(current) = read_process(pid) else { return 0 }
+    if !same_process(target, current) || current.state == "Z" || current.state == "X" { return 0 }
+    if signal != 0 {
+        return try {
+            std.sys.Process.kill(pid, signal.to_i32())?
+            1
+        } catch {
+            std.os.Errno { code } => if code == std.os.ESRCH { 0 } else { -1 },
+        }
+    }
+    let cmd = std.sys.command("/usr/bin/renice")
+    std.sys.arg(mut cmd, "--priority")
+    std.sys.arg(mut cmd, "$priority")
+    std.sys.arg(mut cmd, "--pid")
+    std.sys.arg(mut cmd, "$pid")
+    std.sys.timeout(mut cmd, 500_000_000)
+    if (try std.sys.Process.run(cmd)).ok().is_some() { 1 } else { -1 }
+}
