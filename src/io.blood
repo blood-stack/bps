@@ -1,8 +1,8 @@
 namespace bps
 
 /// Network reads are received bytes and writes are transmitted bytes.
-pub struct IoSample { pub name: str, pub read_bytes: u64, pub write_bytes: u64 }
-@derive(Copy) pub struct IoRates { pub read_per_sec: f64, pub write_per_sec: f64 }
+pub struct IoSample { pub name: str, pub read_bytes: u64, pub write_bytes: u64, pub busy_ms: Option<u64> = .None }
+@derive(Copy) pub struct IoRates { pub read_per_sec: f64, pub write_per_sec: f64, pub busy: Option<f64> = .None }
 
 pub fn parse_network(text: str) -> Vec<IoSample> {
     let samples: Vec<IoSample> = []
@@ -30,7 +30,8 @@ pub fn parse_disks(text: str) -> Vec<IoSample> {
         let .Some(wr) = (try std.num.parse_u64(fields[9])).ok() else { continue }
         // Linux diskstats reports 512-byte sectors regardless of the device block size.
         if rd > std.u64.MAX / 512 || wr > std.u64.MAX / 512 { continue }
-        samples.push(IoSample { name: fields[2].to_owned(), read_bytes: rd * 512, write_bytes: wr * 512 })
+        samples.push(IoSample { name: fields[2].to_owned(), read_bytes: rd * 512, write_bytes: wr * 512,
+            busy_ms: (try std.num.parse_u64(fields[12])).ok() })
     }
     samples
 }
@@ -38,7 +39,11 @@ pub fn parse_disks(text: str) -> Vec<IoSample> {
 pub fn io_rates(before: IoSample, after: IoSample, seconds: f64) -> Option<IoRates> {
     if seconds <= 0.0 || !seconds.is_finite() || before.name != after.name { return .None }
     if after.read_bytes < before.read_bytes || after.write_bytes < before.write_bytes { return .None }
-    .Some(IoRates {
+    let busy: Option<f64> = .None
+    if before.busy_ms is .Some(a) && after.busy_ms is .Some(b) && b >= a {
+        busy = .Some(std.num.min(100.0,(b-a).to_f64() / (10.0 * seconds)))
+    }
+    .Some(IoRates { busy,
         read_per_sec: (after.read_bytes - before.read_bytes).to_f64() / seconds,
         write_per_sec: (after.write_bytes - before.write_bytes).to_f64() / seconds,
     })

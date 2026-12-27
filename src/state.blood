@@ -22,6 +22,7 @@ pub struct Dashboard {
     pub vim_keys: bool = false, pub theme_name: str = "Default", pub themes: Vec<str> = [],
     pub upper_gpus: Vec<Vec<f64>> = [], pub lower_gpus: Vec<Vec<f64>> = [],
     pub upper_history: Vec<f64> = [], pub lower_history: Vec<f64> = [],
+    pub storage: Map<str,DiskHistory> = Map.new(),
     pub metrics: Map<str,str> = Map.new(), pub ram_history: Vec<f64> = [], pub swap_history: Vec<f64> = [],
     pub presets: str = DEFAULT_PRESETS, pub disable_presets: str = "Off",
     pub net_auto: bool = true, pub net_sync: bool = true, pub net_reset: Map<str,IoSample> = Map.new(),
@@ -126,6 +127,14 @@ fn rebuild_rows(mut s: Dashboard) {
 }
 
 pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
+    if s.metrics.lookup("zfs_arc_cached") == .Some("true") && snap.sensors.arc is .Some(arc) && snap.memory is .Some(m) {
+        let sample = m
+        sample.cached += std.num.min(arc,m.total - m.cached)
+        sample.available += std.num.min(arc.saturating_sub(snap.sensors.arc_min),m.total - m.available)
+        sample.used = m.total - sample.available
+        snap.memory = .Some(sample)
+    }
+    storage_tick(mut s,snap)
     memory_tick(mut s,snap.memory)
     cpu_tick(mut s,snap)
     s.cpu_history.push(snap.cpu.unwrap_or(-1.0))
@@ -133,15 +142,17 @@ pub fn dashboard_update(mut s: Dashboard, move snap: Snapshot) {
     if s.gpu_index >= snap.gpus.len() { s.gpu_index = 0 }
     let gpu = if s.classic { s.gpu_index } else { 0u64 }
     s.gpu_history.push(if snap.gpus.len() == 0 { -1.0 } else { snap.gpus[gpu].usage.unwrap_or(-1.0) })
-    if s.iface >= snap.interfaces.len() { s.iface = 0 }
-    if s.snap.interfaces.len() == 0 {
-        let preferred = s.metrics.lookup("net_iface") ?? ""
-        let found = false
-        for i in 0..snap.interfaces.len() {
-            if snap.interfaces[i].name == preferred { s.iface = i; break }
-            if !found && snap.interfaces[i].name != "lo" { s.iface = i; found = true }
-        }
+    let prior = if s.iface < s.snap.interfaces.len() { s.snap.interfaces[s.iface].name.clone() } else { "" }
+    let preferred = s.metrics.lookup("net_iface") ?? ""
+    let fallback = 0u64
+    let found = false
+    for i in 0..snap.interfaces.len() {
+        let name = snap.interfaces[i].name
+        if name == prior { fallback = i; break }
+        if name == preferred || (!found && name != "lo") { fallback = i; found = true }
     }
+    s.iface = fallback
+    if snap.interfaces.is_empty() || snap.interfaces[s.iface].name != prior { s.rx_history = []; s.tx_history = [] }
     let rate: Option<IoRates> = if s.iface < snap.net_rates.len() { snap.net_rates[s.iface] } else { .None }
     if rate is .Some(r) {
         s.rx_history.push(r.read_per_sec)

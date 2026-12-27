@@ -1,0 +1,59 @@
+namespace bps
+
+priv fn storage_frame(s: Dashboard) -> str {
+    let text = ""
+    for line in classic(s,156,44) { text.push(line) }
+    text
+}
+
+test "mount metadata matches escaped paths and respects fstab over physical filters" {
+    let mounts = parse_mounts("ext4 100 30 60 /\ntmpfs 100 20 80 /ram disk")
+    mount_metadata(mut mounts,"/dev/sda1 / ext4 rw\ntmpfs /ram\\040disk tmpfs rw",.Some("# ignored\ntmpfs /ram\\040disk tmpfs defaults 0 0"),"ext4\nnodev tmpfs")
+    assert mounts[0].device == "sda1"
+    let s = Dashboard {}
+    apply_config(parse_config("classic=true\nuse_fstab=true"),mut s)
+    s.snap.sensors.mounts = move mounts
+    assert storage_frame(s).contains("/ram disk") && !storage_frame(s).contains("40 B / 100 B")
+    s.metrics.insert("use_fstab","false")
+    assert !storage_frame(s).contains("/ram disk") && storage_frame(s).contains("40 B / 100 B")
+    s.metrics.insert("disk_free_priv","true")
+    assert storage_frame(s).contains("30 B / 100 B")
+}
+
+test "disk activity and graph speeds follow the mounted partition and bounded history" {
+    let s = Dashboard {}
+    apply_config(parse_config("classic=true\ngraph_symbol=block\nio_graph_speeds=/:2"),mut s)
+    let snap = Snapshot { disks: [IoSample { name:"sda1", read_bytes:0, write_bytes:0 }],
+        disk_rates: [.Some(IoRates { read_per_sec:1048576.0, write_per_sec:1048576.0, busy:.Some(25.0) })],
+        sensors: Sensors { mounts:[Mount { path:"/", device:"sda1", kind:"ext4", used:1, total:2, free:1 }] } }
+    for _ in 0..125 { dashboard_update(mut s,snap.clone()) }
+    assert storage_frame(s).contains("Busy 25%")
+    assert s.storage.lookup("sda1") is .Some(hist) && hist.read.len() == 120
+    s.io_mode = true
+    assert storage_frame(s).contains("▅▅")
+    s.metrics.insert("io_graph_combined","true")
+    assert storage_frame(s).contains("██")
+    dashboard_update(mut s,Snapshot {})
+    assert s.storage.len() == 0
+}
+
+test "swap disk ignores show_swap and only reclaimable ARC increases available memory" {
+    let s = Dashboard {}
+    apply_config(parse_config("classic=true\nshow_swap=false\nswap_disk=true"),mut s)
+    dashboard_update(mut s,Snapshot { memory: parse_memory("MemTotal: 100 kB\nMemFree: 10 kB\nCached: 0 kB\nSwapTotal: 10 kB\nSwapFree: 1 kB"),
+        sensors:Sensors { arc:.Some(4096), arc_min:1024 } })
+    assert s.snap.memory is .Some(m) && m.available == 13312 && m.cached == 4096
+    assert storage_frame(s).contains("swap  9 KiB / 10 KiB")
+}
+
+test "network selection survives interface reorder and resets history after unplug" {
+    let s = Dashboard {}
+    apply_config(parse_config("net_iface=wifi"),mut s)
+    let a = IoSample { name:"lo", read_bytes:0, write_bytes:0 }
+    let b = IoSample { name:"wifi", read_bytes:0, write_bytes:0 }
+    dashboard_update(mut s,Snapshot { interfaces:[a.clone(),b.clone()] })
+    dashboard_update(mut s,Snapshot { interfaces:[b.clone(),a.clone()] })
+    assert s.iface == 0 && s.rx_history.len() == 2
+    dashboard_update(mut s,Snapshot { interfaces:[a.clone()] })
+    assert s.iface == 0 && s.rx_history.len() == 1
+}

@@ -187,11 +187,12 @@ priv fn rate_label(s: Dashboard, r: IoRates) -> str {
 
 priv fn memory_labels(s: Dashboard, limit: u64, width: u64) -> Vec<str> {
     let labels: Vec<str> = []
+    let swap_disk = s.show_disks && s.metrics.lookup("swap_disk") == .Some("true")
     if s.snap.memory is .Some(m) {
         labels.push(" RAM  ${metric_size(s,m.used)} / ${metric_size(s,m.total)}")
         let graph = s.metrics.lookup("mem_graphs") == .Some("true")
         if graph { labels.push(" ${metric_graph(s,"mem",s.ram_history,width)}") }
-        if s.metrics.lookup("show_swap") != .Some("false") {
+        if !swap_disk && s.metrics.lookup("show_swap") != .Some("false") {
             labels.push(" Swap ${metric_size(s,m.swap_used)} / ${metric_size(s,m.swap_total)}")
             if graph && m.swap_total > 0 { labels.push(" ${metric_graph(s,"mem",s.swap_history,width)}") }
         }
@@ -206,18 +207,35 @@ priv fn memory_labels(s: Dashboard, limit: u64, width: u64) -> Vec<str> {
         labels.push(" Disks · Read / write")
         for i in 0..s.snap.disks.len() {
             if labels.len() >= limit { break }
-            if !disk_visible(s,s.snap.disks[i].name) { continue }
+            let device = s.snap.disks[i].name
+            let path = ""
+            for m in s.snap.sensors.mounts {
+                if m.device == device && mount_visible(s,m) { path = m.path.clone(); break }
+            }
+            if path.is_empty() {
+                if !s.snap.sensors.mounts.is_empty() || !disk_visible(s,device) { continue }
+                path = device.clone()
+            }
             let rate = "—"
             if i < s.snap.disk_rates.len() && s.snap.disk_rates[i] is .Some(r) { rate = rate_label(s,r) }
-            labels.push(" ${s.snap.disks[i].name} $rate")
+            labels.push(" $path $rate")
+            if labels.len() < limit { disk_graphs(s,device,path,width,mut labels) }
         }
     } else {
         labels.push(" Disks · Used / total")
+        let swap = ""
+        if swap_disk && s.snap.memory is .Some(m) && m.swap_total > 0 {
+            swap = " swap  ${metric_size(s,m.swap_used)} / ${metric_size(s,m.swap_total)}"
+        }
         for m in s.snap.sensors.mounts {
             if labels.len() >= limit { break }
-            if !disk_visible(s,m.path) { continue }
-            labels.push(" ${m.path}  ${metric_size(s,m.used)} / ${metric_size(s,m.total)}")
+            if !mount_visible(s,m) { continue }
+            let used = if s.metrics.lookup("disk_free_priv") == .Some("true") { m.used } else { m.total.saturating_sub(m.free) }
+            labels.push(" ${m.path}  ${metric_size(s,used)} / ${metric_size(s,m.total)}")
+            if labels.len() < limit { disk_graphs(s,m.device,m.path,width,mut labels) }
+            if !swap.is_empty() { labels.push(swap.clone()); swap = "" }
         }
+        if !swap.is_empty() { labels.push(move swap) }
         for z in s.snap.sensors.zfs {
             if labels.len() >= limit { break }
             if s.metrics.lookup("zfs_hide_datasets") == .Some("true") || !disk_visible(s,z.name) { continue }

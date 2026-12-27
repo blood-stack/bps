@@ -1,0 +1,103 @@
+namespace bps
+
+struct DiskHistory { read: Vec<f64> = [], write: Vec<f64> = [], busy: Vec<f64> = [] }
+
+priv fn mount_path(text: str) -> str {
+    text.replace("\\040"," ").replace("\\011","\t").replace("\\134","\\")
+}
+
+fn mount_metadata(mut mounts: Vec<Mount>, table: str, fstab: Option<str>, filesystems: str) {
+    let sources: Map<str,str> = Map.new()
+    let listed: Set<str> = Set.new()
+    let physical: Set<str> = Set.new()
+    for line in table.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() < 3 { continue }
+        let source = fields[0].strip_prefix("/dev/") ?? fields[0].clone()
+        sources.insert(mount_path(fields[1]),move source)
+    }
+    if fstab is .Some(text) {
+        for line in text.lines() {
+            let fields = line.split_whitespace()
+            if fields.len() >= 3 && !fields[0].starts_with("#") { let _ = listed.insert(mount_path(fields[1])) }
+        }
+    }
+    for line in filesystems.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() == 1 && fields[0] != "squashfs" && fields[0] != "nullfs" { let _ = physical.insert(fields[0].clone()) }
+    }
+    for i in 0..mounts.len() {
+        let path = mounts[i].path.clone()
+        let kind = mounts[i].kind.clone()
+        mounts[i].device = sources.lookup(path) ?? ""
+        if fstab.is_some() { mounts[i].fstab = .Some(listed.contains(path)) }
+        mounts[i].physical = filesystems.is_empty() || physical.contains(kind) || kind == "zfs" || kind == "drvfs" || kind == "wslfs"
+    }
+}
+
+fn mount_visible(s: Dashboard, m: Mount) -> bool {
+    if !disk_visible(s,m.path) { return false }
+    if m.kind == "zfs" && m.device.contains("/") && s.metrics.lookup("zfs_hide_datasets") == .Some("true") { return false }
+    if s.metrics.lookup("use_fstab") == .Some("true") && m.fstab is .Some(listed) { return listed }
+    m.physical || s.metrics.lookup("only_physical") == .Some("false")
+}
+
+fn storage_tick(mut s: Dashboard, snap: Snapshot) {
+    let next: Map<str,DiskHistory> = Map.new()
+    let devices: Set<str> = Set.new()
+    for m in snap.sensors.mounts {
+        if !m.device.is_empty() { let _ = devices.insert(m.device.clone()) }
+    }
+    for i in 0..snap.disks.len() {
+        let name = snap.disks[i].name
+        if !devices.is_empty() && !devices.contains(name) { continue }
+        let h = s.storage.remove(name) ?? DiskHistory {}
+        let rate: Option<IoRates> = if i < snap.disk_rates.len() { snap.disk_rates[i] } else { .None }
+        if rate is .Some(r) {
+            h.read.push(r.read_per_sec)
+            h.write.push(r.write_per_sec)
+            h.busy.push(r.busy ?? -1.0)
+        } else { h.read.push(-1.0); h.write.push(-1.0); h.busy.push(-1.0) }
+        if h.read.len() > 120 { h.read.drop_front(1); h.write.drop_front(1); h.busy.drop_front(1) }
+        next.insert(name.clone(),move h)
+    }
+    s.storage = move next
+}
+
+priv fn disk_peak(s: Dashboard, path: str) -> f64 {
+    for pair in (s.metrics.lookup("io_graph_speeds") ?? "").split_whitespace() {
+        let f = pair.split(":")
+        if f.len() == 2 && f[0] == path {
+            let speed = std.num.parse_u64(f[1]) ?? 0
+            if speed > 0 { return speed.to_f64() * 1048576.0 }
+        }
+    }
+    104857600.0
+}
+
+fn disk_graphs(s: Dashboard, name: str, path: str, width: u64, mut labels: Vec<str>) {
+    let .Some(h) = s.storage.lookup(name) else { return }
+    if h.read.is_empty() { return }
+    if !s.io_mode {
+        if s.metrics.lookup("show_io_stat") != .Some("false") {
+            let pct = dash_percent(h.busy[h.busy.len()-1])
+            let chart = metric_graph(s,"mem",h.busy,width.saturating_sub(12))
+            labels.push(" Busy $pct $chart")
+        }
+        return
+    }
+    let combined = s.metrics.lookup("io_graph_combined") == .Some("true")
+    let scale = 100.0 / disk_peak(s,path)
+    let read: Vec<f64> = []
+    let write: Vec<f64> = []
+    for i in 0..h.read.len() {
+        read.push(scale * (if combined { h.read[i] + h.write[i] } else { h.read[i] }))
+        if !combined { write.push(scale * h.write[i]) }
+    }
+    let w = width.saturating_sub(4)
+    if combined { labels.push(" R+W ${metric_graph(s,"mem",read,w)}") }
+    else {
+        labels.push(" R   ${metric_graph(s,"mem",read,w)}")
+        labels.push(" W   ${metric_graph(s,"mem",write,w)}")
+    }
+}

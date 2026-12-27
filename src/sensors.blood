@@ -1,6 +1,7 @@
 namespace bps
 
-pub struct Mount { pub path: str, pub kind: str, pub total: u64, pub used: u64, pub free: u64 }
+pub struct Mount { pub path: str, pub kind: str, pub total: u64, pub used: u64, pub free: u64,
+    pub device: str = "", pub fstab: Option<bool> = .None, pub physical: bool = true }
 
 pub struct Sensors {
     high_mhz: Option<f64> = .None, core_temp: Map<str,f64> = Map.new(),
@@ -9,7 +10,7 @@ pub struct Sensors {
     pub temp: Option<f64> = .None, pub mhz: Option<f64> = .None,
     pub battery: Option<f64> = .None, pub battery_status: str = "",
     pub uptime: Option<f64> = .None, pub load: Vec<f64> = [],
-    pub mounts: Vec<Mount> = [], pub arc: Option<u64> = .None, pub zfs: Vec<IoSample> = []
+    pub mounts: Vec<Mount> = [], pub arc: Option<u64> = .None, pub arc_min: u64 = 0, pub zfs: Vec<IoSample> = []
 }
 
 priv fn sensor_text(path: str) -> str needs { std.sys.Fs } {
@@ -197,20 +198,23 @@ fn parse_mounts(text: str) -> Vec<Mount> {
     rows
 }
 
-priv fn read_mounts() -> Vec<Mount> needs { std.sys.Process } {
+priv fn read_mounts() -> Vec<Mount> needs { std.sys.Process, std.sys.Fs } {
     let cmd = std.sys.command("/usr/bin/df")
     for arg in ["-B1", "-l", "--output=fstype,size,used,avail,target"] { std.sys.arg(mut cmd, arg) }
     std.sys.timeout(mut cmd, 500_000_000)
     let .Some(output) = (try std.sys.Process.run_status(cmd)).ok() else { return [] }
     if output.timed_out { return [] }
-    parse_mounts(output.stdout)
+    let mounts = parse_mounts(output.stdout)
+    mount_metadata(mut mounts,sensor_text("/proc/self/mounts"),(try std.sys.Fs.read_text("/etc/fstab")).ok(),sensor_text("/proc/filesystems"))
+    mounts
 }
 
 priv fn read_zfs(mut s: Sensors) needs { std.sys.Fs } {
     let root = "/proc/spl/kstat/zfs"
     for line in sensor_text("$root/arcstats").lines() {
         let f = line.split_whitespace()
-        if f.len() == 3 && f[0] == "size" { s.arc = (try std.num.parse_u64(f[2])).ok(); break }
+        if f.len() == 3 && f[0] == "size" { s.arc = (try std.num.parse_u64(f[2])).ok() }
+        if f.len() == 3 && f[0] == "c_min" { s.arc_min = std.num.parse_u64(f[2]) ?? 0 }
     }
     let pools = std.sys.Fs.list(root) ?? []
     for pool in pools {
