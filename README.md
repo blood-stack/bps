@@ -12,6 +12,11 @@ Use `bps --help` for flags and `bps --default-config` for defaults. bps reads
 save to the bps file on exit. Press Ctrl-R to reload. Mouse and terminal mode
 changes take effect on restart.
 
+F2 opens six settings tabs. Use Tab to switch categories, arrows to select or
+change a value, Enter to edit, and Escape to return. The [parity matrix](docs/parity.md)
+lists remaining differences. Run `scripts/acceptance` after preparing the pinned
+GPU reference as described in [differential checks](docs/differential.md).
+
 ## Build and verify
 
 Use Blood 0.0.25 on Linux. Run `blood pkg fetch` for the locked terminal packages.

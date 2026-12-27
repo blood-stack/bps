@@ -174,3 +174,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - Strict acceptance failed on classic geometry, F2 ordering, legacy help alias and extra defaults. Keep required aliases and GPU settings. Match layout and menu, then rerun. Cutover blocked.
 - Rerun passed 94 tests and matched classic heading geometry and F2 selection. Strict comparison still flags the required extra settings and alias. The full runtime matrix and pinned GPU comparison remain incomplete.
 - Pinned GPU reference built with Clang 19 and GCC 14 headers. 109 tests passed with clean lint, release and PTY checks. All 89 defaults match. Strict comparison still reports classic and the legacy help alias. Cutover remains blocked.
+- Integrated 131 tests, clean lint, release, byte-verified install, settings UI, expanded NVIDIA and sensor metrics, PID histories and disk graphs. The strict gate remains open. See docs/parity.md for incomplete features. F11 still launches btop.

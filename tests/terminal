@@ -78,6 +78,27 @@ session send-keys 'test "$before" = "$(stty -g)" && echo tty-"suspended"' Enter
 wait_for tty-suspended
 session send-keys fg Enter
 wait_for 'Processes ·'
+session send-keys v Home
+wait_for "❯▾ $name"
+session send-keys Down t
+wait_for 'SIGTERM ×1?'
+selected=$(session capture-pane -p | sed -n 's/.*SIGTERM ×1? y\/n • PID \([0-9]*\) .*/\1/p')
+case "$selected" in
+    "$first") remaining=$second ;;
+    "$second") remaining=$first ;;
+    *) exit 1 ;;
+esac
+session send-keys y
+wait_for '1 sent · 0 skipped · 0 failed'
+session send-keys Home
+wait_for "❯  $name"
+test "$(cat "/proc/$remaining/comm")" = "$name"
+session send-keys Home t
+wait_for 'SIGTERM ×1?'
+session capture-pane -p | grep -Fq "PID $remaining "
+session send-keys y
+wait_for '1 sent · 0 skipped · 0 failed'
+wait_for 'No processes'
 session send-keys C-c
 wait_for 'bash-'
 # shellcheck disable=SC2016
