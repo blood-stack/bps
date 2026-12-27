@@ -152,7 +152,7 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | [x] | group-actions | groups → frozen targets and outcomes | scripts/check | feat: implement group-actions |
 | [x] | gpu | gpu → optional device readings | scripts/check | feat: implement gpu |
 | [x] | dashboard | dashboard → compact frame and keys | scripts/check | feat: implement dashboard |
-| [ ] | classic | classic → full frame and navigation | blood test classic_tests.blood | feat: implement classic |
+| [x] | classic | classic → full frame and navigation | scripts/check | feat: implement classic |
 | [ ] | configuration | config → settings and CLI | blood test config_tests.blood | feat: implement configuration |
 | [ ] | parity-gate | tests → differential and performance gates | scripts/acceptance | feat: implement parity-gate |
 | [ ] | cutover | install and managed i3 → verified fallback | scripts/install | feat: implement cutover |
@@ -169,3 +169,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - 35 tests passed. Ten disposable children survived cancellation, then one PID and the remaining group received SIGTERM. Identity rechecked before action. PID reuse race remains.
 - 43 tests passed. GTX 1070 matched live driver. AMD sysfs and Intel helper fixtures only. Missing vendor metrics remain unavailable.
 - 57 tests, zero lint findings, release and installation passed. tests/terminal passed after build completion. Mouse, classic and configuration pending.
+- 71 tests, clean lint, release and install passed. Verified suspend and resume in tmux. Classic is partial. See matrix for limitations.

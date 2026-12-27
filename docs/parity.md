@@ -7,5 +7,5 @@ Run `scripts/parity` with the pinned checkout at `.ref/btop`. Each fixture row d
 | 89 keys, 75 legacy defaults | [Settings](../fixtures/settings/) | Pending |
 | 41 themes | [Digests](../fixtures/settings/themes.sha256) | Pending |
 | CLI and legacy aliases | [Flags](../fixtures/controls/cli.tsv), [aliases](../fixtures/controls/legacy.tsv) | Version only |
-| Keyboard, mouse and menus | [Controls](../fixtures/controls/) | Compact keys and help. Mouse and menus pending |
-| Linux panels and collectors | [Features](../fixtures/panels/linux.tsv) | Compact CPU, GPU, RAM, network, grouped tasks and tree. Classic panels pending |
+| Keyboard, mouse and menus | [Controls](../fixtures/controls/) | Selection, wheel, help, menu, presets, suspend. Missing drag, Vim bindings, network scaling and reset |
+| Linux panels and collectors | [Features](../fixtures/panels/linux.tsv) | Compact and classic panels, current PID details, sensors and mounts. One GPU visible, limited core rows, no full history or ZFS display |
