@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ref=$(realpath "${1:?usage: tests/differential REFERENCE [--strict]}")
+strict=${2:-}
+[[ $# -le 2 && ( -z $strict || $strict == --strict ) ]] || exit 2
+cd "$(dirname "$0")/.."
+candidate=$(realpath "${BPS_BIN:-build/bps}")
+fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+[[ -x $candidate && -x $ref ]] || fail "build bps and provide the reference executable"
+[[ $(sha256sum "$ref" | cut -d' ' -f1) == 13ef2031016ba7600021797c391e1bd6c114874f2443e19064544b48767e515d ]] || fail "expected the Linux x86_64 btop 1.4.8+87bb161 release"
+tmp=$(mktemp -d)
+mux() { tmux -S "$tmp/tmux" -f /dev/null "$@"; }
+cleanup() { mux kill-server 2>/dev/null || true; rm -rf -- "$tmp"; }
+trap cleanup EXIT
+export HOME="$tmp" XDG_CONFIG_HOME="$tmp/.config" LC_ALL=C.UTF-8
+mkdir -p "$XDG_CONFIG_HOME/bps"
+printf 'classic = true\n' >"$XDG_CONFIG_HOME/bps/bps.conf"
+
+check_exit() {
+    local want=$1 exe actual
+    shift
+    for exe in "$ref" "$candidate"; do
+        actual=0
+        timeout 5 "$exe" "$@" </dev/null >/dev/null 2>&1 || actual=$?
+        [[ $actual == "$want" ]] || fail "${exe##*/} $* returned $actual, expected $want"
+    done
+}
+for arg in --version -v -V --help -h --default-config; do check_exit 0 "$arg"; done
+for arg in --invalid --filter --config --themes-dir; do check_exit 1 "$arg"; done
+check_exit 1 --tty --no-tty
+check_exit 1 --update bad
+check_exit 1 --preset bad
+inventory() {
+    "$1" --help | grep -oE -- '--[a-z-]+' | sort -u >"$tmp/$2.help"
+    "$1" --default-config | grep -E '^[a-z0-9_]+ = ' >"$tmp/$2.conf"
+}
+inventory "$ref" btop
+inventory "$candidate" bps
+# Compare flag names without prose, color sequences or the legacy aliases in bps help.
+comm -23 "$tmp/btop.help" "$tmp/bps.help" >"$tmp/missing"
+[[ ! -s "$tmp/missing" ]] || fail "missing long options: $(cat "$tmp/missing")"
+echo "PASS 13 CLI exit checks and all reference long options"
+grep -Ev '^(graph_symbol_gpu|show_gpu_info|nvml_measure_pcie_speeds|rsmi_measure_pcie_speeds|gpu_mirror_graph|shown_gpus|custom_gpu_name[0-5]) =' fixtures/settings/btop-1.4.8.conf >"$tmp/shared"
+diff -u "$tmp/shared" "$tmp/btop.conf"
+{ cat fixtures/settings/btop-1.4.8.conf; echo 'classic = false'; } >"$tmp/expected"
+diff -u "$tmp/expected" "$tmp/bps.conf"
+echo "PASS 77 common defaults"
+differences=0
+difference() { echo "DIFF $*"; differences=$((differences+1)); }
+if ! cmp -s "$tmp/btop.conf" "$tmp/bps.conf"; then difference "bps adds 12 GPU settings and classic"; fi
+if ! cmp -s "$tmp/btop.help" "$tmp/bps.help"; then difference "extra help aliases $(comm -13 "$tmp/btop.help" "$tmp/bps.help")"; fi
+
+# Never print or persist process rows. Compare stable labels and positions in memory.
+frame() { mux capture-pane -pt "$1"; }
+expect() {
+    local name=$1 pattern=$2 state=${3:-present} pane
+    for _ in {1..100}; do
+        pane=$(frame "$name") || fail "$name exited early"
+        if [[ $pane =~ $pattern ]]; then
+            if [[ $state == present ]]; then return; fi
+        elif [[ $state == absent && $pane == *'Program'* ]]; then return
+        fi
+        sleep 0.05
+    done
+    fail "$name expected $pattern $state"
+}
+send() { mux send-keys -t reference "$1"; mux send-keys -t candidate "$1"; }
+mux new-session -d -s reference -x 120 -y 32 "$ref" --filter zq91
+mux new-session -d -s candidate -x 120 -y 32 "$candidate" --filter zq91
+for side in reference candidate; do
+    for label in 'CPU' 'Program' 'zq91' 'cpu lazy' '[Dd]isks' '[Nn]et' '[Mm]em'; do expect "$side" "$label"; done
+done
+row_ref=$(frame reference | grep -n '⁴proc' | cut -d: -f1)
+row_bps=$(frame candidate | grep -n '─ Processes' | cut -d: -f1)
+if [[ $row_ref != "$row_bps" ]]; then difference "120x32 process heading row btop=$row_ref bps=$row_bps"; fi
+[[ $row_ref == 12 && $row_bps == 7 ]] || fail 'unexpected frame geometry'
+for state in absent present; do
+    send 2
+    expect reference '²mem' "$state"
+    expect candidate '─ Memory ' "$state"
+done
+for state in absent present; do
+    send 3
+    expect reference '³net' "$state"
+    expect candidate '─ Network ' "$state"
+done
+send Right
+expect reference '← pid →'
+expect candidate 'Processes · pid'
+send h
+expect reference '┐help'
+expect candidate 'bps • Help'
+send Escape
+expect reference '┐help' absent
+expect candidate 'Processes · pid'
+send F2
+expect reference 'Color theme'
+expect candidate 'Update interval'
+difference "F2 first option btop=Color theme bps=Update interval"
+send Escape
+expect reference 'Color theme' absent
+expect candidate 'Processes · pid'
+send q
+echo "PASS classic panels, startup filter, memory and network toggles, sorting, help and options"
+if [[ $strict == --strict && $differences -gt 0 ]]; then fail "$differences known differences remain"; fi
