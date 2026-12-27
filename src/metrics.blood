@@ -189,3 +189,33 @@ fn cpu_graph_row(s: Dashboard, width: u64, rows: u64, y: u64) -> str {
     let row = if s.metrics.lookup("cpu_invert_lower") == .Some("false") { y-top } else { rows-1-y }
     gpu_row(symbol,s.lower_gpus,s.lower_history,width,rows-top,row)
 }
+
+priv fn clock_pair(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+fn clock_text(format: str, now: std.time.DateTime, user: str, host: str, uptime: Option<f64>) -> str {
+    if format.is_empty() { return "" }
+    let hour = now.time.hour.to_u64()
+    let period = if hour < 12 { "AM" } else { "PM" }
+    let half = clock_pair((hour + 11) % 12 + 1)
+    let text = ""
+    // Expand common aliases separately so %%X remains a literal %X.
+    let parts = format.split("%%")
+    for i in 0..parts.len() {
+        if i > 0 { text.push("%") }
+        let fmt = parts[i].replace("%X","%T").replace("%R","%H:%M").replace("%r","%I:%M:%S %p")
+            .replace("%I",half).replace("%p",period).replace("%D","%m/%d/%y").replace("%x","%m/%d/%y")
+        std.time.push_civil(mut text,now,fmt)
+    }
+    if text.contains("/uptime") {
+        let up = "—"
+        if uptime is .Some(n) && n.is_finite() && n >= 0.0 {
+            let sec = n.to_u64()
+            let hm = "${clock_pair(sec/3600%24)}:${clock_pair(sec/60%60)}"
+            up = if sec >= 86400 { "${sec/86400}d $hm" } else { "$hm:${clock_pair(sec%60)}" }
+        }
+        text = text.replace("/uptime",up)
+    }
+    text.replace("/host",host).replace("/user",user)
+}

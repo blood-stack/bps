@@ -13,7 +13,7 @@ enum Request {
     Inspect { detail: DetailQuery, vendors: Vendors, sensors: SensorPrefs }
 }
 
-enum Update { Sample { snap: Snapshot, ms: u64 }, Outcome { result: ActionResult } }
+enum Update { Sample { snap: Snapshot, ms: u64, now: std.time.DateTime }, Outcome { result: ActionResult } }
 
 fn runtime_page(height: u64) -> u64 {
     height.saturating_sub(if height >= 10 { 9 } else { 2 })
@@ -102,7 +102,9 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
             disk_rates: move disk_rates, net_rates: move net_rates, core_usage: move core_usage, interfaces: move interfaces
         }
         let ms = std.sys.Clock.now().saturating_sub(now) / 1000000
-        if out.send(.Sample { snap: move snap, ms }).is_err() { break }
+        let wall = std.sys.Clock.wall()
+        let local = std.time.local(wall) ?? std.time.utc(wall)
+        if out.send(.Sample { snap: move snap, ms, now: local }).is_err() { break }
         let _ = wake.wake()
         let delay = (interval * 1000000).saturating_sub(std.sys.Clock.now().saturating_sub(now))
         match move actions.recv_timeout(delay) {
@@ -119,7 +121,13 @@ fn collect_loop(out: std.sync.Sink<Update>, actions: std.sync.Channel<Request>, 
     }
 }
 
+fn terminal_probes(c: Config) -> bool {
+    // Blood enables DEC 2026 only after a successful startup probe.
+    c.values.lookup("terminal_sync") != .Some("false")
+}
+
 struct Screen {
+    clock: str = "", user: str = "", host: str = "",
     prefs: SensorPrefs = SensorPrefs {},
     query: DetailQuery = DetailQuery {}, vendors: Vendors = Vendors { nvidia: true, amd: true, intel: true },
     dragging: bool = false, width: u64 = 0, height: u64 = 0, dashboard: Dashboard = Dashboard {}, can_confirm: bool = false,
@@ -128,6 +136,7 @@ struct Screen {
 }
 
 fn configure(mut s: Screen, c: Config, cli: Cli, root: str) needs { std.sys.Fs } {
+    s.clock = ""
     apply_config(c,mut s.dashboard)
     if cli.filter is .Some(text) { s.dashboard.filter = text.clone() }
     if cli.update is .Some(ms) { s.dashboard.update_ms = ms }
@@ -164,6 +173,7 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
     s.can_confirm = width >= 32 && height > 0 && s.dashboard.pending.is_some()
     let lines = dashboard(s.dashboard, width, height)
     if has_scrollbar(s) { draw_scrollbar(s,mut lines) } else { s.dragging = false }
+    frame_appearance(s,mut lines,width)
     v.col(tui.Box {}) { mut col =>
         for i in 0..lines.len() {
             let selected = lines[i].starts_with("│❯")
@@ -180,7 +190,11 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
 
 fn runtime_update(mut s: Screen, move msg: Update) -> tui.Action {
     match move msg {
-        .Sample { snap, ms } => {
+        .Sample { snap, ms, now } => {
+            if (s.dashboard.menu || s.dashboard.options || s.dashboard.help) &&
+                s.settings.values.lookup("background_update") == .Some("false") { return .None }
+            let format = s.settings.values.lookup("clock_format") ?? ""
+            s.clock = clock_text(format,now,s.user,s.host,snap.sensors.uptime)
             if s.debug && s.dashboard.prompt.is_empty() { s.dashboard.message = "Debug · ${snap.processes.len()} processes · ${ms} ms collection" }
             dashboard_update(mut s.dashboard, move snap)
         },
@@ -193,12 +207,14 @@ fn run_dashboard(cli: Cli, root: str, settings: Config) -> u8 needs { std.sys.St
     std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let state = Screen {}
     configure(mut state,settings,cli,root)
+    state.user = std.sys.Env.var_non_empty("USER") ?? ""
+    state.host = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
     let initial_ms = state.dashboard.update_ms
     let initial_vendors = gpu_vendors(settings.values.lookup("shown_gpus") ?? "")
     state.vendors = initial_vendors
     state.prefs = sensor_prefs(settings)
     let initial_prefs = state.prefs.clone()
-    let config = tui.RunConfig { title: "bps", mouse: state.mouse }
+    let config = tui.RunConfig { title: "bps", mouse: state.mouse, probes: terminal_probes(settings) }
     let caps = terminal.caps_from_env()
     if state.tty { caps.color = .C16; caps.glyphs = .Ascii; caps.glyph_override = true }
     else if cli.low_color || settings.values.lookup("truecolor") == .Some("false") { caps.color = .C256 }

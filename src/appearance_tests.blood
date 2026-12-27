@@ -1,0 +1,57 @@
+namespace bps
+
+priv fn fixed_time() -> std.time.DateTime {
+    std.time.utc(std.time.Timestamp { ns: 47_045_000_000_000 })
+}
+
+test "clock handles literal percent, local civil directives and btop substitutions" {
+    let now = fixed_time()
+    assert clock_text("%F %X %R %I %p %%X",now,"","",.None) == "1970-01-01 13:04:05 13:04 01 PM %X"
+    assert clock_text("/user@/host /uptime",now,"guest","box",.Some(90061.0)) == "guest@box 1d 01:01"
+    assert clock_text("/uptime",now,"","",.Some(65.0)) == "00:01:05"
+    assert clock_text("",now,"","",.None) == ""
+}
+
+test "square corners respect terminal width and never modify task names" {
+    let s = Screen {}
+    apply_config(parse_config("rounded_corners=false\nclock_format=%X"),mut s.dashboard)
+    s.clock = "13:04:05"
+    for classic_view in [false,true] {
+        s.dashboard.classic = classic_view
+        for width in [0u64,1u64,12u64,81u64,120u64] {
+            let lines = dashboard(s.dashboard,width,32)
+            frame_appearance(s,mut lines,width)
+            for line in lines { assert line.str_width() == width }
+            if width >= 81 {
+                assert lines[0].starts_with("┌") && lines[0].contains("13:04:05")
+                assert !lines[0].contains("╮")
+            }
+        }
+    }
+    let rows: Vec<str> = ["│╭─demo─╮│"]
+    frame_appearance(s,mut rows,10)
+    assert rows[0] == "│╭─demo─╮│"
+}
+
+test "background updates freeze only while overlays are open and sync is configurable" {
+    let s = Screen {}
+    s.settings = parse_config("background_update=false\nterminal_sync=false")
+    assert !terminal_probes(s.settings)
+    s.dashboard.menu = true
+    let _ = runtime_update(mut s,.Sample { snap: Snapshot { cpu: .Some(80.0) }, ms: 4, now: fixed_time() })
+    assert s.dashboard.cpu_history.is_empty()
+    s.dashboard.menu = false
+    let _ = runtime_update(mut s,.Sample { snap: Snapshot { cpu: .Some(60.0) }, ms: 4, now: fixed_time() })
+    assert s.dashboard.cpu_history == [60.0]
+    assert s.clock == "13:04:05"
+    s.settings = config_defaults()
+    assert terminal_probes(s.settings)
+    s.dashboard.help = true
+    let _ = runtime_update(mut s,.Sample { snap: Snapshot {}, ms: 4, now: fixed_time() })
+    assert s.dashboard.cpu_history.len() == 2
+}
+
+test "square edges leave lookalike glyphs inside a row unchanged" {
+    let line = "│abc╮╭def│"
+    assert square_edges(line,10,5,10) == line
+}

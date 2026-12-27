@@ -205,3 +205,52 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
     lines.push(dash_fit(dash_footer(s), width))
     lines
 }
+
+// Only touch cell positions at actual panel boundaries, preserving names and commands.
+priv fn square_edges(line: str, width: u64, split: u64, side: u64) -> str {
+    let text = ""
+    let left = line.starts_with("╭") || line.starts_with("╰")
+    let right = line.ends_with("╮") || line.ends_with("╯")
+    let x = 0u64
+    let i = 0u64
+    while i < line.len() {
+        let cell = line.cluster_at(i)
+        let glyph = line[i..cell.end]
+        if (x == 0 || (right && (x == split || x == side))) && glyph == "╭" { text.push("┌") }
+        else if (x == 0 || (right && (x == split || x == side))) && glyph == "╰" { text.push("└") }
+        else if (x+1 == width || (left && (x+1 == split || x+1 == side))) && glyph == "╮" { text.push("┐") }
+        else if (x+1 == width || (left && (x+1 == split || x+1 == side))) && glyph == "╯" { text.push("┘") }
+        else { text.push(glyph) }
+        x += cell.width
+        i = cell.end
+    }
+    text
+}
+
+priv fn border_clock(line: str, clock: str, bottom: bool) -> str {
+    let corner = if bottom { "╯" } else { "╮" }
+    let .Some(end) = (try line.find(corner)).ok() else { return line.clone() }
+    let size = clock.str_width()
+    let rule = std.text.repeat("─",size+4)
+    if end < rule.len() || !line[0..end].ends_with(rule) { return line.clone() }
+    let label = dash_fit(clock,size)
+    "${line[0..end-rule.len()]}─ $label ─${line[end..line.len()]}"
+}
+
+fn frame_appearance(s: Screen, mut lines: Vec<str>, width: u64) {
+    let d = s.dashboard
+    let bottom = d.classic && d.metrics.lookup("cpu_bottom") == .Some("true")
+    if !s.clock.is_empty() && !d.menu && !d.options && !d.help && s.clock.str_width() < width &&
+        ((!d.classic && lines.len() >= 10) || (d.classic && d.show_cpu && lines.len() >= 12)) {
+        let pos = if bottom { lines.len()-2 } else { 0u64 }
+        lines[pos] = border_clock(lines[pos],s.clock,bottom)
+    }
+    if !s.tty && d.metrics.lookup("rounded_corners") != .Some("false") { return }
+    let split = if !d.classic { width/2 } else if d.show_gpu && d.show_cpu { width*3/5 } else { width }
+    let side = if d.classic && d.show_proc && (d.show_mem || d.show_net) && width >= 68 { width/3 } else { width }
+    for i in 0..lines.len() {
+        if lines[i].contains("╭") || lines[i].contains("╰") || lines[i].contains("╯") || lines[i].contains("╮") {
+            lines[i] = square_edges(lines[i],width,split,side)
+        }
+    }
+}
