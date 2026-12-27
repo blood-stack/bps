@@ -1,0 +1,61 @@
+namespace bps
+
+const sample_stat: str = "42 (a ) b(c)) S 7 0 0 0 -1 0 0 0 0 0 100 20 0 0 17 -3 2 0 456 99999 4"
+const sample_status: str = "Name:\tignored\nUid:\t1000\t2000\t2000\t2000\n"
+
+test "stat uses the last delimiter and preserves kernel comm independently of command" {
+    let .Some(p) = parse_process(sample_stat, sample_status, "/bin/example\x00-v\x00", 4096) else { assert false; return }
+    assert p.pid == 42 && p.parent == 7 && p.uid == 1000 && p.start == 456
+    assert p.name == "a ) b(c)" && p.command == "/bin/example -v"
+    assert p.ticks == 120 && p.rss == 16384 && p.cpu < 0.0
+    assert p.nice == -3 && p.threads == 2 && p.state == "S"
+    let stat = sample_stat.replace("a ) b(c)", "123456789012345")
+    let .Some(short) = parse_process(stat, sample_status, "/bin/1234567890123456789", 8192) else { assert false; return }
+    assert short.name == "123456789012345" && short.rss == 32768
+}
+
+test "malformed stat, invalid owner and arithmetic overflow are unavailable" {
+    for bad in ["", "42 (short) S 1", sample_stat.replace("42 (", "0 ("), sample_stat.replace("456", "x"), sample_stat.replace("100 20", "18446744073709551615 20")] {
+        assert parse_process(bad, sample_status, "", 4096).is_none()
+    }
+    for bad in ["", "Uid: nope", "Uid: -1", "Uid: 0\nUid: 1"] {
+        assert parse_process(sample_stat, bad, "", 4096).is_none()
+    }
+    assert parse_process(sample_stat, sample_status, "", std.u64.MAX).is_none()
+    assert parse_process(sample_stat, sample_status, "", 0).is_none()
+}
+
+test "identity guards against PID reuse, changed names and changed owners" {
+    let .Some(a) = parse_process(sample_stat, sample_status, "", 4096) else { assert false; return }
+    let b = a.clone()
+    b.ticks = 220
+    assert same_process(a, b)
+    assert process_cpu(a, b, 0.5, 100) == .Some(200.0)
+    assert process_cpu(b, a, 0.5, 100).is_none()
+    assert process_cpu(a, b, 0.0, 100).is_none()
+    assert process_cpu(a, b, 1.0, 0).is_none()
+    assert process_cpu(a, b, std.f64.INFINITY, 100).is_none()
+    b.start = 457
+    assert !same_process(a, b) && process_cpu(a, b, 1.0, 100).is_none()
+    b.start = a.start
+    b.uid = 0
+    assert !same_process(a, b)
+    b.uid = a.uid
+    b.pid = 99
+    assert !same_process(a, b)
+    b.pid = a.pid
+    b.name = "other"
+    assert !same_process(a, b)
+}
+
+test "live procfs stat and status parse together" {
+    provide { std.sys.SystemFs } {
+        let stat = std.sys.Fs.read_text("/proc/self/stat")?
+        let status = std.sys.Fs.read_text("/proc/self/status")?
+        assert parse_process(stat, status, "", 4096) is .Some(_)
+    }
+}
+
+test "reject a different PID in the status snapshot" {
+    assert parse_process(sample_stat, "Pid:\t43\nUid:\t1000", "", 4096).is_none()
+}

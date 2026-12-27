@@ -1,0 +1,59 @@
+namespace bps
+
+/// CPU is percent of one core, negative until a valid second sample.
+pub struct Process {
+    pub pid: u64, pub parent: u64, pub uid: u64, pub name: str,
+    pub start: u64, pub ticks: u64, pub rss: u64, pub cpu: f64,
+    pub state: str, pub nice: i64, pub threads: u64, pub command: str
+}
+
+fn process_uid(status: str, pid: u64) -> Option<u64> {
+    let owner: Option<u64> = .None
+    let lines = std.text.lines_views(status)
+    for i in 0..lines.len() {
+        if std.text.starts_with(lines[i], "Pid:") {
+            let fields = std.text.words_views(lines[i])
+            if fields.len() != 2 || (std.num.parse_u64(fields[1]) ?? 0) != pid { return .None }
+        }
+        if !std.text.starts_with(lines[i], "Uid:") { continue }
+        let ids = std.text.words_views(lines[i])
+        if owner.is_some() || ids.len() < 2 || ids[0] != "Uid:" { return .None }
+        let .Some(uid) = (try std.num.parse_u32(ids[1])).ok() else { return .None }
+        owner = .Some(uid.to_u64())
+    }
+    owner
+}
+
+pub fn parse_process(stat: str, status: str, command: str, page_size: u64) -> Option<Process> {
+    // A process name can include spaces, newlines and closing parentheses.
+    let .Some(head) = (try std.text.split_once(stat, " (")).ok() else { return .None }
+    let .Some(rest) = (try std.text.rsplit_once(head.after, ") ")).ok() else { return .None }
+    let .Some(pid) = (try std.num.parse_u64(head.before)).ok() else { return .None }
+    let fields = std.text.words_views(rest.after)
+    if pid == 0 || page_size == 0 || fields.len() < 22 || fields[0].len != 1 { return .None }
+    let .Some(parent) = (try std.num.parse_u64(fields[1])).ok() else { return .None }
+    let .Some(user) = (try std.num.parse_u64(fields[11])).ok() else { return .None }
+    let .Some(system) = (try std.num.parse_u64(fields[12])).ok() else { return .None }
+    let .Some(nice) = (try std.num.parse_i64(fields[16])).ok() else { return .None }
+    let .Some(threads) = (try std.num.parse_u64(fields[17])).ok() else { return .None }
+    let .Some(start) = (try std.num.parse_u64(fields[19])).ok() else { return .None }
+    let .Some(pages) = (try std.num.parse_u64(fields[21])).ok() else { return .None }
+    let .Some(uid) = process_uid(status, pid) else { return .None }
+    if user > std.u64.MAX - system || pages > std.u64.MAX / page_size { return .None }
+    .Some(Process {
+        pid, parent, uid, name: rest.before.clone(), start, ticks: user + system,
+        rss: pages * page_size, cpu: -1.0, state: fields[0].to_owned(), nice, threads,
+        command: command.replace("\x00", " ").trim_end()
+    })
+}
+
+pub fn same_process(a: Process, b: Process) -> bool {
+    a.pid == b.pid && a.start == b.start && a.uid == b.uid && a.name == b.name
+}
+
+pub fn process_cpu(before: Process, after: Process, elapsed: f64, hz: u64) -> Option<f64> {
+    if elapsed <= 0.0 || !elapsed.is_finite() || hz == 0 { return .None }
+    if !same_process(before, after) || after.ticks < before.ticks { return .None }
+    let percent = (after.ticks - before.ticks).to_f64() * 100.0 / hz.to_f64() / elapsed
+    if percent.is_finite() { .Some(percent) } else { .None }
+}
