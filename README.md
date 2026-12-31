@@ -4,7 +4,7 @@
 
 [Run](#build-and-install) · [Parity matrix](docs/parity.md) · [Measurements](docs/performance.md) · [Differential checks](docs/differential.md) · [Plan](plans/bps.md)
 
-bps aims at full btop 1.4.8 feature parity: the same 89 keys and 75 legacy defaults, the same 41 themes and six settings tabs, and the same panels. On top of that it draws a compact dashboard with CPU and GPU percentages first, RAM on one line, network on two rates, and the rest of the space for a process list grouped by exact `comm` name and owner rather than executable path. `v` toggles between the dashboard and the btop-compatible layout, and a GPU panel is part of the default build instead of an optional one.
+bps aims at full btop 1.4.8 feature parity: the same 89 keys and 75 legacy defaults, the same 41 themes and six settings tabs, and the same panels. On top of that it draws a compact dashboard with CPU and GPU percentages first, RAM on one line, network on two rates, and the rest of the space for a process list grouped by exact `comm` name and owner rather than executable path. `v` toggles between the dashboard and the btop-compatible layout, and a dedicated GPU panel reads the card's vendor interface directly.
 
 Why it exists: the comparison release of btop on this machine reported `GPU_SUPPORT=false`, so its workload never sampled the GTX 1070 that bps reads live. bps keeps that work visible while staying close enough to btop that the settings, keys and help screens remain familiar.
 
