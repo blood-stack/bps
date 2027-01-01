@@ -1,18 +1,25 @@
 namespace bps
 
 pub struct TaskGroup {
-    pub name: str, pub uid: u64, pub members: Vec<Process>, pub rss: u64, pub cpu: f64
+    pub name: str, pub uid: u64, pub members: Vec<Process>, pub rss: u64, pub cpu: f64, pub agent: str = ""
 }
 
 pub fn group_tasks(rows: Vec<Process>) -> Vec<TaskGroup> {
+    grouped_tasks(rows, Map.new())
+}
+
+// Merge same-owner tasks by name, unless an agent family owns the process.
+pub fn grouped_tasks(rows: Vec<Process>, families: Map<u64,str>) -> Vec<TaskGroup> {
     let groups: Vec<TaskGroup> = []
     let positions: Map<str, u64> = Map.new()
     for p in rows {
-        let key = "${p.uid}:${p.name}"
+        let family = families.get(p.pid) ?? ""
+        let key = if family.is_empty() { "${p.uid}:${p.name}" } else { "agent:${p.uid}:$family" }
         let i = positions.lookup(key) ?? groups.len()
         if i == groups.len() {
             positions.insert(key, i)
-            groups.push(TaskGroup { name: p.name.clone(), uid: p.uid, members: [], rss: 0, cpu: 0.0 })
+            groups.push(TaskGroup { name: if family.is_empty() { p.name.clone() } else { family.clone() },
+                uid: p.uid, members: [], rss: 0, cpu: 0.0, agent: family })
         }
         groups[i].members.push(p.clone())
         groups[i].rss = groups[i].rss.saturating_add(p.rss)

@@ -43,3 +43,20 @@ test "unknown member CPU makes the total unavailable and RSS cannot wrap" {
     assert groups[0].cpu == -1.0 && groups[0].rss == std.u64.MAX
     assert groups[0].members[0].cpu == 12.5
 }
+
+test "agent descendants collapse into one family row" {
+    let opencode = group_fixture(500, 1000, "opencode")
+    let node = group_fixture(501, 1000, "node_repl")
+    node.parent = 500
+    let claude = group_fixture(700, 1000, "claude")
+    let shell = group_fixture(800, 1000, "bash")
+    let procs: Vec<Process> = [opencode, node, claude, shell]
+    let families = resolve_agents(procs)
+    let groups = grouped_tasks(procs, families)
+    assert groups.len() == 3
+    assert groups[0].name == "opencode" && groups[0].agent == "opencode"
+    assert groups[0].members.len() == 2 && groups[0].cpu == 25.0
+    assert groups[1].name == "claude" && groups[1].agent == "claude"
+    assert groups[2].name == "bash" && groups[2].agent == ""
+    assert group_tasks([group_fixture(1, 7, "worker")])[0].agent == ""
+}

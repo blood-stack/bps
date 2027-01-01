@@ -44,3 +44,20 @@ test "unquoted and commented colors work while oversized files fall back" {
         assert read_theme("local", "/themes", false).title == tui.Color.rgb(238, 238, 238)
     }
 }
+
+test "resource and agent roles stay visible in truecolor, indexed and tty modes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/themes")?
+        std.sys.write_text("/themes/res.theme", "theme[cpu_start]=\"#123456\"\ntheme[gpu_start]=\"#00FF00\"\ntheme[mem_start]=\"#FF0000\"\ntheme[net_download]=\"#0000FF\"")?
+        let p = read_theme("res", "/themes", false)
+        assert p.gpu == tui.Color.rgb(0, 255, 0)
+        assert p.ram == tui.Color.rgb(255, 0, 0)
+        assert p.net == tui.Color.rgb(0, 0, 255)
+        let indexed = read_theme("res", "/themes", true)
+        assert indexed.gpu != p.gpu && indexed.gpu != tui.COLOR_DEFAULT
+        let tty = read_theme("TTY", "", false)
+        assert tty.gpu != tty.ram && tty.ram != tty.net
+        assert agent_color(tty, "opencode") != agent_color(tty, "claude")
+        assert agent_color(p, "missing") == p.text
+    }
+}

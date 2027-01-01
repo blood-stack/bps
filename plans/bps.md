@@ -154,6 +154,7 @@ Use GPT-6.3 Astra medium per latest instruction. Work in isolated branches. Inte
 | [x] | dashboard | dashboard → compact frame and keys | scripts/check | feat: implement dashboard |
 | [x] | classic | classic → full frame and navigation | scripts/check | feat: implement classic |
 | [x] | configuration | config → settings and CLI | scripts/check | feat: implement configuration |
+| [x] | agent-insight | src/agents, state, dashboard, runtime → agent families, hot groups, resource colors | scripts/check | feat: surface agent families and hot CPU groups |
 | [ ] | parity-gate | tests → differential and performance gates | scripts/acceptance | feat: implement parity-gate |
 | [ ] | cutover | install and managed i3 → verified fallback | scripts/install | feat: implement cutover |
 
@@ -176,3 +177,4 @@ Approval covers local implementation and disposable fixtures. Only switch i3 aft
 - Pinned GPU reference built with Clang 19 and GCC 14 headers. 109 tests passed with clean lint, release and PTY checks. All 89 defaults match. Strict comparison still reports classic and the legacy help alias. Cutover remains blocked.
 - Integrated 131 tests, clean lint, release, byte-verified install, settings UI, expanded NVIDIA and sensor metrics, PID histories and disk graphs. The strict gate remains open. See docs/parity.md for incomplete features. F11 still launches btop.
 - Final acceptance passed PTY action and terminal recovery checks. Strict comparison exited 1 for classic and --utf-force. Need an explicit acceptance decision on intentional differences and remaining gaps before cutover.
+- 140 tests, clean lint, release and install under load. The dashboard now merges agent helpers by nearest agent ancestor, colors CPU/GPU/RAM/network separately, names the hottest 95%+ group on the CPU panel, and pins the top rows instead of chasing a cooled selection. Live 120×36 tmux capture showed `◆ opencode`, hot rows in bold red and the selected slot staying at the top.

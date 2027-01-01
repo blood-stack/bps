@@ -1,0 +1,48 @@
+namespace bps
+
+// AI agent tools that spawn workers worth summing as one workload.
+pub fn agent_name(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    if lower == "codex-time" { return "" }
+    if lower.starts_with("opencode") { return "opencode" }
+    if lower.starts_with("claude") { return "claude" }
+    if lower.starts_with("codex") { return "codex" }
+    if lower.starts_with("gemini") { return "gemini" }
+    ""
+}
+
+// Attribute a process to the nearest agent ancestor so its helpers count with it.
+pub fn resolve_agents(rows: Vec<Process>) -> Map<u64,str> {
+    let names: Map<u64,str> = Map.with_capacity(rows.len())
+    let ancestors: Map<u64,u64> = Map.with_capacity(rows.len())
+    for p in rows {
+        names.insert(p.pid, p.name.clone())
+        ancestors.insert(p.pid, p.parent)
+    }
+    let families: Map<u64,str> = Map.with_capacity(rows.len())
+    for p in rows {
+        let family = agent_name(p.name)
+        let cursor = p.parent
+        let depth = 0u64
+        while family.is_empty() && depth < 8 && cursor != 0 && cursor != p.pid {
+            let parent_name = names.get(cursor) ?? ""
+            if parent_name.is_empty() { break }
+            family = agent_name(parent_name)
+            let next = ancestors.get(cursor) ?? 0
+            if next == cursor { break }
+            cursor = next
+            depth += 1
+        }
+        if !family.is_empty() { families.insert(p.pid, family) }
+    }
+    families
+}
+
+pub fn agent_cpu(rows: Vec<TaskRow>) -> f64 {
+    let total = 0.0
+    for row in rows {
+        if row.agent.is_empty() || row.depth > 0 || row.cpu < 0.0 || !row.cpu.is_finite() { continue }
+        total = total + row.cpu
+    }
+    total
+}

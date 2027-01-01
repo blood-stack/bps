@@ -84,3 +84,54 @@ test "long hostile target names cannot hide confirmation keys or count on resize
         assert footer.str_width() == w
     }
 }
+
+test "dashboard names agent families and the hottest group" {
+    let root = frame_task(500)
+    root.name = "opencode"
+    root.cpu = 120.0
+    let child = frame_task(501)
+    child.parent = 500
+    child.name = "node_repl"
+    child.cpu = 80.0
+    let claude = frame_task(700)
+    claude.name = "claude"
+    claude.cpu = 12.0
+    let shell = frame_task(800)
+    shell.name = "bash"
+    shell.cpu = 5.0
+    let s = Dashboard {}
+    s.snap.cpu = .Some(98.0)
+    s.selected = 5
+    dashboard_update(mut s, Snapshot { processes: [root, child, claude, shell] })
+    assert s.rows[0].name == "opencode" && s.rows[0].agent == "opencode"
+    assert s.rows[0].cpu == 200.0 && s.rows[0].members.len() == 2
+    let frame = dashboard(s, 120, 16)
+    assert frame[2].contains("opencode") && frame[2].contains("200%")
+    assert frame[5].contains("agents 212%") && frame[5].contains("hot 1")
+    assert frame[7].contains("◆ opencode") && !frame[7].contains("◆ claude")
+    assert frame[8].contains("◆ claude") && !frame[8].contains("opencode")
+    for line in frame { assert line.str_width() == 120 }
+}
+
+test "dashboard paints agents, hot rows and resources in distinct colors" {
+    let s = Screen { width: 120, height: 20, dashboard: Dashboard {} }
+    let opencode = frame_task(500)
+    opencode.name = "opencode"
+    opencode.cpu = 120.0
+    let claude = frame_task(700)
+    claude.name = "claude"
+    claude.cpu = 12.0
+    let shell = frame_task(800)
+    shell.name = "bash"
+    shell.cpu = 5.0
+    s.dashboard.selected = 9
+    dashboard_update(mut s.dashboard, Snapshot { processes: [opencode, claude, shell] })
+    s.dashboard.snap.memory = parse_memory("MemTotal: 4096 kB\nMemFree: 1024 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    let app = tui.TestApp.new<Update>(120, 20)
+    app.draw { mut v => draw_dashboard(mut s, mut v) }
+    let ansi = app.ansi_str()
+    assert ansi.contains("38;2;181;64;64")
+    assert ansi.contains("38;2;217;119;87")
+    assert ansi.contains("38;2;229;192;123")
+    assert ansi.contains("38;2;174;129;255")
+}

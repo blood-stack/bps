@@ -59,3 +59,11 @@ test "snapshots bound histories and preserve missing values" {
     assert s.gpu_history.len() == 120 && s.gpu_history[119] < 0.0
     assert !dashboard_key(mut s, "k") && s.prompt == ""
 }
+
+test "dashboard returns to the top when the selected task disappears" {
+    let s = Dashboard {}
+    dashboard_update(mut s, Snapshot { processes: [key_process(2,"a",3.0), key_process(3,"b",2.0), key_process(4,"c",1.0)] })
+    s.selected = 2
+    dashboard_update(mut s, Snapshot { processes: [key_process(5,"x",9.0), key_process(6,"y",4.0)] })
+    assert s.scroll == 0 && s.rows[0].name == "x" && s.rows[0].cpu == 9.0
+}

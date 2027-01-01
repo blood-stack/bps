@@ -100,16 +100,44 @@ priv fn dash_task(row: TaskRow, selected: bool, width: u64) -> str {
     let mark = if selected { "❯" } else { " " }
     let arrow = if row.group && row.members.len() > 1 { if row.expanded { "▾" } else { "▸" } } else { " " }
     let indent = std.text.repeat(" ", std.num.min(row.depth, width / 4) * 2)
+    let name = if row.agent.is_empty() { row.name.clone() } else { "◆ ${row.name}" }
     let id = ""
     let owner = ""
     if row.members.len() > 0 {
         owner = "${row.members[0].uid}"
         id = if row.group && row.members.len() > 1 { "×${row.members.len()}" } else { "${row.members[0].pid}" }
     }
-    dash_columns(DashColumns { label: "$mark$arrow $indent${row.name}", owner, id, cpu: dash_percent(row.cpu), rss: dash_size(row.rss) }, width)
+    dash_columns(DashColumns { label: "$mark$arrow $indent$name", owner, id, cpu: dash_percent(row.cpu), rss: dash_size(row.rss) }, width)
 }
 
 struct DashColumns { label: str, owner: str, id: str, cpu: str, rss: str }
+
+// A group at or above one fully busy core is the workload worth naming.
+pub const HOT_CPU: f64 = 95.0
+
+pub struct HotGroup { pub name: str, pub cpu: f64, pub count: u64 }
+
+pub fn row_hot(row: TaskRow) -> bool {
+    row.cpu >= HOT_CPU && row.cpu.is_finite()
+}
+
+pub fn dash_hot(s: Dashboard) -> Option<HotGroup> {
+    let cpu: f64 = -1.0
+    let name = ""
+    let count = 0u64
+    for row in s.rows {
+        if row.depth > 0 || !row_hot(row) { continue }
+        if cpu < 0.0 || row.cpu > cpu { cpu = row.cpu; name = row.name.clone(); count = row.members.len() }
+    }
+    if cpu < 0.0 { return .None }
+    .Some(HotGroup { name: name.clone(), cpu: cpu, count: count })
+}
+
+pub fn hot_count(s: Dashboard) -> u64 {
+    let count = 0u64
+    for row in s.rows { if row.depth == 0 && row_hot(row) { count += 1 } }
+    count
+}
 
 fn dash_columns(c: DashColumns, width: u64) -> str {
     let tail = ""
@@ -181,12 +209,29 @@ pub fn dashboard(s: Dashboard, width: u64, height: u64) -> Vec<str> {
         lines.push("${dash_title(metric_name(s,"custom_cpu_name","CPU"), l)}${dash_title(title, r)}")
         lines.push("${dash_meter(s,"cpu",cpu, s.cpu_history, l)}${dash_meter(s,"gpu",gpu, s.gpu_history, r)}")
         let count = cpu_label(s)
+        if dash_hot(s) is .Some(hot) {
+            let label = dash_fit(hot.name, 18).trim_end()
+            let size = if hot.count > 1 { " ×${hot.count}" } else { "" }
+            let suffix = " · $label$size ${dash_percent(hot.cpu)}"
+            let core_suffix = ""
+            let cores = s.snap.cpu_cores.len().saturating_sub(1)
+            if cores > 0 { core_suffix = " (${dash_decimal(hot.cpu / 100.0)} of $cores cores)" }
+            if count.str_width() + suffix.str_width() <= l.saturating_sub(2) {
+                count.push(suffix)
+                if count.str_width() + core_suffix.str_width() <= l.saturating_sub(2) { count.push(core_suffix) }
+            }
+        }
         lines.push("${dash_box(count, l)}${dash_box(details, r)}")
         lines.push("${dash_bottom(l)}${dash_bottom(r)}")
         lines.push(dash_memory(s, width))
         let filter = if s.filter.is_empty() { "" } else { " / ${s.filter}" }
         let mode = if s.tree { "Tree" } else { "Tasks" }
-        lines.push(dash_title("$mode · ${s.sort}$filter", width))
+        let heading = "$mode · ${s.sort}$filter"
+        let agents = agent_cpu(s.rows)
+        if agents > 0.0 { heading.push(" · agents ${dash_percent(agents)}") }
+        let hot = hot_count(s)
+        if hot > 0 { heading.push(" · hot $hot") }
+        lines.push(dash_title(heading, width))
         lines.push(dash_columns(DashColumns { label: "   Application", owner: "UID", id: "PID / #", cpu: "CPU", rss: "Memory" }, width))
     } else if height > 1 {
         lines.push(dash_fit(" CPU $cpu   GPU $gpu", width))

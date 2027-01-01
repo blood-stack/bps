@@ -186,17 +186,35 @@ priv fn panel_split(line: str, cells: u64) -> u64 {
 
 fn process_color(s: Screen, index: u64) -> tui.Color {
     let d = s.dashboard
+    if index >= d.rows.len() { return s.palette.text }
     if index == d.selected { return s.palette.selected }
-    let cpu = d.rows[index].cpu
+    let row = d.rows[index]
+    if row_hot(row) { return s.palette.warning }
     let color = s.palette.text
-    if d.metrics.lookup("proc_colors") != .Some("false") {
-        if cpu >= 80.0 { color = s.palette.warning }
-        else if cpu > 0.0 { color = s.palette.graph }
+    if !row.agent.is_empty() { color = agent_color(s.palette,row.agent) }
+    else if d.metrics.lookup("proc_colors") != .Some("false") {
+        if row.cpu >= 80.0 { color = s.palette.warning }
+        else if row.cpu > 0.0 { color = s.palette.graph }
     }
+    // Agent hues stay readable at any scroll distance.
+    if !row.agent.is_empty() { return color }
     if d.metrics.lookup("proc_gradient") == .Some("false") || s.tty || s.lowcolor { return color }
     let distance = std.num.max(index,d.selected) - std.num.min(index,d.selected)
     let fade = std.num.min(115u64,distance*10)
     tui.Color.tint(color,tui.Color.rgb(0,0,0),fade.to_u8())
+}
+
+priv fn ram_pressure(s: Screen) -> f64 {
+    if s.dashboard.snap.memory is .Some(m) && m.total > 0 { return m.used.to_f64() / m.total.to_f64() * 100.0 }
+    -1.0
+}
+
+priv fn paint_pair(mut col: tui.View<Update>, text: str, at: u64, cells: u64, width: u64,
+    left: tui.Color, right: tui.Color, left_bold: bool, right_bold: bool) {
+    col.row(height: .fixed(1)) { mut line =>
+        line.text_untrusted(text[0..at], .{ width: .fixed(cells.to_u16()), foreground: left, bold: left_bold })
+        line.text_untrusted(text[at..text.len], .{ width: .fixed((width-cells).to_u16()), foreground: right, bold: right_bold })
+    }
 }
 
 fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
@@ -221,19 +239,57 @@ fn draw_dashboard(mut s: Screen, mut v: tui.View<Update>) {
             if show_rows && i >= first && i < first + page && index < s.dashboard.rows.len() {
                 let color = process_color(s,index)
                 let active = index == s.dashboard.selected
-                if side == 0 { col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: color, bold: active }) }
+                let heavy = row_hot(s.dashboard.rows[index])
+                if side == 0 { col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: color, bold: active || heavy }) }
                 else {
                     let cells = if left { width-side } else { side }
                     let at = panel_split(lines[i],cells)
                     col.row(height: .fixed(1)) { mut line =>
-                        line.text_untrusted(lines[i][0..at], .{ width: .fixed(cells.to_u16()), foreground: if left { color } else { s.palette.text }, bold: left && active })
-                        line.text_untrusted(lines[i][at..lines[i].len()], .{ width: .fixed((width-cells).to_u16()), foreground: if left { s.palette.text } else { color }, bold: !left && active })
+                        line.text_untrusted(lines[i][0..at], .{ width: .fixed(cells.to_u16()), foreground: if left { color } else { s.palette.text }, bold: left && (active || heavy) })
+                        line.text_untrusted(lines[i][at..lines[i].len()], .{ width: .fixed((width-cells).to_u16()), foreground: if left { s.palette.text } else { color }, bold: !left && (active || heavy) })
                     }
                 }
                 continue
             }
+            let plain = !s.dashboard.classic && !s.dashboard.menu && !s.dashboard.options && !s.dashboard.help
+            let dash_first = if height >= 10 { 7 } else { 2 }
+            let dash_page = if height >= 10 { height - 9 } else { height.saturating_sub(2) }
+            if plain && i >= dash_first && i < dash_first + dash_page {
+                let index = s.dashboard.scroll + (i - dash_first)
+                if index < s.dashboard.rows.len() {
+                    let color = process_color(s,index)
+                    let heavy = row_hot(s.dashboard.rows[index])
+                    let active = index == s.dashboard.selected
+                    col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: color, bold: active || heavy })
+                    continue
+                }
+            }
             let selected = lines[i].starts_with("│❯")
             let footer = i + 1 == height
+            let dash = !s.dashboard.classic && !s.dashboard.menu && !s.dashboard.options &&
+                !s.dashboard.help && height >= 10 && !footer
+            if dash && (i == 0 || i == 1 || i == 2) {
+                let cells = width / 2
+                let at = panel_split(lines[i],cells)
+                let left_color = if i == 0 { s.palette.title } else if i == 1 { s.palette.graph }
+                    else if dash_hot(s.dashboard).is_some() { s.palette.warning } else { s.palette.text }
+                let right_color = if i == 0 || i == 1 { s.palette.gpu } else { s.palette.text }
+                paint_pair(mut col, lines[i], at, cells, width, left_color, right_color, i == 0, i == 0)
+                continue
+            }
+            if dash && i == 4 {
+                let down = (try lines[i].find("↓")).ok() ?? std.u64.MAX
+                let up = (try lines[i].find("↑")).ok() ?? std.u64.MAX
+                let at = std.num.min(down,up)
+                let ram = if ram_pressure(s) >= 85.0 { s.palette.warning } else { s.palette.ram }
+                if at > 0 && at < lines[i].len {
+                    let cells = lines[i][0..at].str_width()
+                    paint_pair(mut col, lines[i], at, cells, width, ram, s.palette.net, false, false)
+                    continue
+                }
+                col.text_untrusted(lines[i], .{ height: .fixed(1), foreground: ram })
+                continue
+            }
             let color = if footer && s.dashboard.pending.is_some() { s.palette.warning }
                 else if selected || footer { s.palette.selected }
                 else if i == 0 || (height >= 10 && i == 5) { s.palette.title }

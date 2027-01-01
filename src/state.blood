@@ -12,7 +12,7 @@ pub struct Snapshot {
 
 pub struct TaskRow {
     pub name: str, pub members: Vec<Process>, pub cpu: f64, pub rss: u64,
-    pub depth: u64 = 0, pub group: bool = false, pub expanded: bool = false
+    pub depth: u64 = 0, pub group: bool = false, pub expanded: bool = false, pub agent: str = ""
 }
 
 pub struct Dashboard {
@@ -90,6 +90,7 @@ priv fn auto_collapse(mut s: Dashboard, nodes: Vec<TreeRow>) {
 priv fn task_rows(mut s: Dashboard) -> Vec<TaskRow> {
     if !s.tree { s.tree_ready = false }
     let filter = if s.prompt == "filter" { s.input.clone() } else { s.filter.clone() }
+    let families = resolve_agents(s.snap.processes)
     let procs = sorted_processes(s.snap.processes, s.sort, s.reversed, filter, if s.tree { .Tree } else { .Flat })
     if s.filter_kernel { procs.retain(|p: Process| -> bool { p.pid != 2 && p.parent != 2 }) }
     let rows: Vec<TaskRow> = []
@@ -105,13 +106,18 @@ priv fn task_rows(mut s: Dashboard) -> Vec<TaskRow> {
             let folded = s.collapsed.contains("${p.pid}:${p.start}")
             hidden = if folded { node.depth } else { std.u64.MAX }
             let row = single_row(p, node.depth)
+            row.agent = families.get(p.pid) ?? ""
             if folded || s.aggregate { row.cpu = totals[i].cpu; row.rss = totals[i].rss }
             rows.push(move row)
         }
     } else if s.classic {
-        for p in procs { rows.push(single_row(p, 0)) }
+        for p in procs {
+            let row = single_row(p, 0)
+            row.agent = families.get(p.pid) ?? ""
+            rows.push(move row)
+        }
     } else {
-        let groups = group_tasks(procs)
+        let groups = if families.len() > 0 { grouped_tasks(procs, families) } else { group_tasks(procs) }
         if s.sort == "memory" || s.sort == "cpu direct" {
             groups.sort_by(|a: TaskGroup, b: TaskGroup| -> std.Ordering {
                 let order = if s.sort == "memory" { b.rss.cmp(a.rss) }
@@ -123,8 +129,10 @@ priv fn task_rows(mut s: Dashboard) -> Vec<TaskRow> {
         }
         for g in move groups {
             let expanded = s.expanded.contains("${g.uid}:${g.name}")
-            rows.push(TaskRow { name: g.name.clone(), members: g.members.clone(), cpu: g.cpu, rss: g.rss, group: true, expanded })
-            if expanded { for p in g.members { rows.push(single_row(p, 1)) } }
+            let agent = g.agent.clone()
+            rows.push(TaskRow { name: g.name.clone(), members: g.members.clone(), cpu: g.cpu, rss: g.rss,
+                group: true, expanded, agent: agent.clone() })
+            if expanded { for p in g.members { let row = single_row(p, 1); row.agent = agent.clone(); rows.push(move row) } }
         }
     }
     rows
@@ -132,7 +140,8 @@ priv fn task_rows(mut s: Dashboard) -> Vec<TaskRow> {
 
 fn rebuild_rows(mut s: Dashboard) {
     let rows = task_rows(mut s)
-    if (!s.classic || s.follow || (s.details && s.follow_detailed)) && s.selected < s.rows.len() {
+    let track = (s.classic || s.follow || (s.details && s.follow_detailed)) && s.selected < s.rows.len()
+    if track {
         let old = s.rows[s.selected]
         let found = false
         for i in 0..rows.len() {
@@ -145,7 +154,11 @@ fn rebuild_rows(mut s: Dashboard) {
                 break
             }
         }
-        if !found { s.follow = false; s.details = s.dead.is_some() }
+        if !found {
+            s.follow = false
+            s.details = s.dead.is_some()
+            if !s.classic { s.selected = 0; s.scroll = 0 }
+        }
     }
     s.rows = move rows
     clamp_selection(mut s)

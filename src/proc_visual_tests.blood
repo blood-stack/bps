@@ -75,3 +75,28 @@ test "left scrollbar preserves adjacent panel and graphs follow the PID across s
     assert mouse_key(mut s,.Mouse { kind:terminal.MOUSE_PRESS, button:0, row:10, col:78, mods:0 }) == ""
     assert s.dragging
 }
+
+test "agent families and hot groups use distinct foreground colors" {
+    let s = Screen { dashboard: Dashboard {} }
+    let opencode = visual_pid(500, 1)
+    opencode.name = "opencode"
+    opencode.cpu = 120.0
+    let node = visual_pid(501, 500)
+    node.name = "node_repl"
+    node.cpu = 80.0
+    let claude = visual_pid(700, 1)
+    claude.name = "claude"
+    claude.cpu = 12.0
+    let shell = visual_pid(800, 1)
+    shell.name = "bash"
+    shell.cpu = 5.0
+    s.dashboard.selected = 9
+    dashboard_update(mut s.dashboard, Snapshot { processes: [opencode, node, claude, shell] })
+    assert s.dashboard.rows.len() == 3 && s.dashboard.selected == 2
+    assert s.dashboard.rows[0].name == "opencode" && s.dashboard.rows[0].cpu == 200.0
+    assert s.dashboard.rows[1].name == "claude" && s.dashboard.rows[1].agent == "claude"
+    assert process_color(s, 0) == s.palette.warning
+    assert process_color(s, 1) == agent_color(s.palette, "claude")
+    assert agent_color(s.palette, "claude") != s.palette.text
+    assert agent_color(s.palette, "opencode") != agent_color(s.palette, "codex")
+}

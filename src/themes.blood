@@ -7,7 +7,24 @@ pub struct Palette {
     pub graph: tui.Color = tui.Color.rgb(119, 202, 155),
     pub selected: tui.Color = tui.Color.rgb(238, 238, 238),
     pub warning: tui.Color = tui.Color.rgb(181, 64, 64),
-    pub text: tui.Color = tui.Color.rgb(204, 204, 204)
+    pub text: tui.Color = tui.Color.rgb(204, 204, 204),
+    pub gpu: tui.Color = tui.Color.rgb(174, 129, 255),
+    pub ram: tui.Color = tui.Color.rgb(229, 192, 123),
+    pub net: tui.Color = tui.Color.rgb(86, 182, 194),
+    pub agent_opencode: tui.Color = tui.Color.rgb(198, 120, 221),
+    pub agent_claude: tui.Color = tui.Color.rgb(217, 119, 87),
+    pub agent_codex: tui.Color = tui.Color.rgb(56, 182, 194),
+    pub agent_gemini: tui.Color = tui.Color.rgb(97, 175, 239)
+}
+
+pub fn agent_color(p: Palette, family: str) -> tui.Color {
+    match family {
+        "opencode" => p.agent_opencode,
+        "claude" => p.agent_claude,
+        "codex" => p.agent_codex,
+        "gemini" => p.agent_gemini,
+        _ => p.text,
+    }
 }
 
 // Five foreground values extracted from btop 1.4.8 themes (Apache-2.0, data/themes/LICENSE).
@@ -112,6 +129,9 @@ priv fn palette_file(text: str) -> Palette {
             "theme[selected_fg]" => { p.selected = theme_color(raw, p.selected) },
             "theme[hi_fg]" => { p.warning = theme_color(raw, p.warning) },
             "theme[main_fg]" => { p.text = theme_color(raw, p.text) },
+            "theme[gpu_start]" => { p.gpu = theme_color(raw, p.gpu) },
+            "theme[mem_start]" => { p.ram = theme_color(raw, p.ram) },
+            "theme[net_download]" => { p.net = theme_color(raw, p.net) },
             _ => {},
         }
     }
@@ -152,12 +172,16 @@ priv fn indexed(c: tui.Color) -> tui.Color {
 pub fn read_theme(name: str, dir: str, lowcolor: bool) -> Palette needs { std.sys.Fs } {
     if name == "TTY" {
         return Palette { title: tui.Color.ansi(15), graph: tui.Color.ansi(10), selected: tui.Color.ansi(15),
-            warning: tui.Color.ansi(9), text: tui.Color.ansi(7) }
+            warning: tui.Color.ansi(9), text: tui.Color.ansi(7), gpu: tui.Color.ansi(5),
+            ram: tui.Color.ansi(3), net: tui.Color.ansi(6), agent_opencode: tui.Color.ansi(13),
+            agent_claude: tui.Color.ansi(11), agent_codex: tui.Color.ansi(14), agent_gemini: tui.Color.ansi(12) }
     }
     let file = name.clone()
     if (try std.text.rsplit_once(name, "/")).ok() is .Some(pair) { file = pair.after.clone() }
     let p = find_palette(file.strip_suffix(".theme") ?? file.clone(), dir)
     if !lowcolor { return p }
     Palette { title: indexed(p.title), graph: indexed(p.graph), selected: indexed(p.selected),
-        warning: indexed(p.warning), text: indexed(p.text) }
+        warning: indexed(p.warning), text: indexed(p.text), gpu: indexed(p.gpu), ram: indexed(p.ram),
+        net: indexed(p.net), agent_opencode: indexed(p.agent_opencode), agent_claude: indexed(p.agent_claude),
+        agent_codex: indexed(p.agent_codex), agent_gemini: indexed(p.agent_gemini) }
 }

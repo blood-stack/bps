@@ -4,7 +4,7 @@
 
 [Run](#build-and-install) · [Parity matrix](docs/parity.md) · [Measurements](docs/performance.md) · [Differential checks](docs/differential.md) · [Plan](plans/bps.md)
 
-bps aims at full btop 1.4.8 feature parity: the same 89 keys and 75 legacy defaults, the same 41 themes and six settings tabs, and the same panels. On top of that it draws a compact dashboard with CPU and GPU percentages first, RAM on one line, network on two rates, and the rest of the space for a process list grouped by exact `comm` name and owner rather than executable path. `v` toggles between the dashboard and the btop-compatible layout, and a dedicated GPU panel reads the card's vendor interface directly.
+bps aims at full btop 1.4.8 feature parity: the same 89 keys and 75 legacy defaults, the same 41 themes and six settings tabs, and the same panels. On top of that it draws a compact dashboard with CPU and GPU percentages first, RAM on one line, network on two rates, and the rest of the space for a process list grouped by exact `comm` name and owner rather than executable path. AI agent families (`opencode`, `claude`, `codex`, `gemini`) collapse their helpers into one `◆` row, the CPU panel names the hottest group at 95%+ of one core, and every resource keeps its own color: CPU green, GPU violet, RAM amber, network cyan. `v` toggles between the dashboard and the btop-compatible layout, and a dedicated GPU panel reads the card's vendor interface directly.
 
 Why it exists: the comparison release of btop on this machine reported `GPU_SUPPORT=false`, so its workload never sampled the GTX 1070 that bps reads live. bps keeps that work visible while staying close enough to btop that the settings, keys and help screens remain familiar.
 
@@ -15,6 +15,8 @@ Performance is not the whole story, and the repository says so. Three trials on 
 | Try it | What happens |
 |---|---|
 | `build/bps` | Opens the grouped dashboard with CPU, GPU, RAM, network and tasks. |
+| `◆` rows | `opencode`, `claude`, `codex` and `gemini` rows sum their own helpers; the title shows the agent total and the CPU panel names the group at 95%+ of one core. |
+| Colors | CPU graph green, GPU graph violet, RAM meter amber, download/upload cyan; hot rows are bold red. |
 | `Enter` | Expands or collapses the selected task's PIDs. |
 | `/` | Filters processes; `e` opens the tree view; `?` shows help; `q` quits. |
 | `t` / `k` | Confirms SIGTERM or kill for the selected task with `y`. |
@@ -70,7 +72,7 @@ The heavier checks need reference material, and each states its own setup:
 
 - The [parity matrix](docs/parity.md) lists what is still short: theme gradients are pending, preset positions and styles are missing, and strict differential flags the extra `classic` setting and the legacy `--utf-force` alias that this plan requires.
 - AMD and Intel devices, batteries and ZFS run on fixtures. NVIDIA and procfs were tested live. Mapped device aliases can lack disk graphs, and power sampling uses package 0.
-- Process gradients need RGB, history covers visible rows only, and clock updates follow the sampling rate.
+- Process gradients need RGB, history covers visible rows only, and clock updates follow the sampling rate. Agent attribution walks up to eight parent processes, so a helper reparented to init loses its family.
 - Disabling terminal sync also disables startup probes.
 - PID membership is frozen at selection, with identity checks before signalling; the final syscall still has a race.
 - The [differential checks](docs/differential.md) compare labels and positions, not dynamic values, graph pixels or mouse behaviour. No GPU runtime comparison or process action is performed there.

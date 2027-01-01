@@ -1,0 +1,58 @@
+namespace bps
+
+priv fn agent_proc(pid: u64, parent: u64, name: str, cpu: f64) -> Process {
+    Process { pid, parent, uid: 1000, name: name.clone(), start: 1, ticks: 10, rss: 1024,
+        cpu, state: "S", nice: 0, threads: 1, command: "/usr/bin/$name" }
+}
+
+test "agent families match their tools and ignore lookalikes" {
+    assert agent_name("opencode") == "opencode"
+    assert agent_name("OpenCode-pty") == "opencode"
+    assert agent_name("claude") == "claude"
+    assert agent_name("claude-desktop") == "claude"
+    assert agent_name("codex") == "codex"
+    assert agent_name("codex-code-mode") == "codex"
+    assert agent_name("gemini") == "gemini"
+    assert agent_name("codex-time") == ""
+    assert agent_name("node_repl") == ""
+    assert agent_name("agent-browser-l") == ""
+    assert agent_name("banger") == ""
+}
+
+test "descendants inherit the nearest agent ancestor and cycles stay empty" {
+    let procs: Vec<Process> = [
+        agent_proc(500, 1, "opencode", 40.0),
+        agent_proc(501, 500, "node_repl", 60.0),
+        agent_proc(502, 501, "chrome", 5.0),
+        agent_proc(600, 1, "codex", 3.0),
+        agent_proc(601, 600, "codex-code-mode", 2.0),
+        agent_proc(700, 1, "claude", 12.0),
+        agent_proc(800, 1, "bash", 9.0),
+        agent_proc(900, 901, "bash", 1.0),
+        agent_proc(901, 900, "bash", 1.0),
+    ]
+    let families = resolve_agents(procs)
+    assert families.lookup(500) == .Some("opencode")
+    assert families.lookup(501) == .Some("opencode")
+    assert families.lookup(502) == .Some("opencode")
+    assert families.lookup(601) == .Some("codex")
+    assert families.lookup(700) == .Some("claude")
+    assert families.lookup(800) == .None
+    assert families.lookup(900) == .None && families.lookup(901) == .None
+}
+
+test "family CPU sums and excludes unknown members" {
+    let rows: Vec<TaskRow> = []
+    rows.push(TaskRow { name: "opencode", members: [agent_proc(500, 1, "opencode", 100.0)],
+        cpu: 100.0, rss: 1024, group: true, agent: "opencode" })
+    rows.push(TaskRow { name: "claude", members: [agent_proc(700, 1, "claude", -1.0)],
+        cpu: -1.0, rss: 2048, group: true, agent: "claude" })
+    rows.push(TaskRow { name: "codex", members: [agent_proc(600, 1, "codex", 20.0)],
+        cpu: 20.0, rss: 2048, group: true, agent: "codex" })
+    rows.push(TaskRow { name: "bash", members: [agent_proc(800, 1, "bash", 5.0)],
+        cpu: 5.0, rss: 1024 })
+    rows.push(TaskRow { name: "node_repl", members: [agent_proc(501, 500, "node_repl", 60.0)],
+        cpu: 60.0, rss: 1024, depth: 1, agent: "opencode" })
+    assert agent_cpu(rows) == 120.0
+    assert agent_cpu([rows[3].clone()]) == 0.0
+}
